@@ -32,8 +32,27 @@ func TestCollectAnnouncementsUsesMatchingEnrichmentFromSelectedWeek(t *testing.T
 	if announcements[0].SourceText != "Complete provider content." {
 		t.Fatalf("enriched source was not selected: %q", announcements[0].SourceText)
 	}
+	if announcements[0].State != StateGenerallyAvailable {
+		t.Fatalf("unexpected state %q", announcements[0].State)
+	}
 	if _, err := os.Stat(filepath.Join(current, "index.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCollectAnnouncementsRejectsStaleClassificationState(t *testing.T) {
+	root := t.TempDir()
+	feed := createFeed(t, root)
+	entry := addEntry(t, feed, "stale-state", strings.Repeat("a", 64), "2026-11-18T12:00:00Z", "Content.", "")
+	indexPath := filepath.Join(entry, "index.json")
+	var index map[string]any
+	readJSONFile(t, indexPath, &index)
+	index["state_revision"] = strings.Repeat("b", 64)
+	writeJSONFile(t, indexPath, index)
+
+	_, _, err := CollectAnnouncements(root, "2026-W47")
+	if err == nil || !strings.Contains(err.Error(), "state does not match current_revision") {
+		t.Fatalf("expected stale state error, got %v", err)
 	}
 }
 
@@ -86,10 +105,11 @@ func TestCollectAnnouncementsSkipsNonnumericPublishedAt(t *testing.T) {
 
 func TestRenderReportSummarizesBeforeIntroduction(t *testing.T) {
 	announcements := []Announcement{
-		{EntryKey: "entry", Title: "A [new] capability", URL: "https://example.com/update?id=42", PublishedAt: 1, SourceText: "Supported source text."},
-		{EntryKey: "second", Title: "Another capability", URL: "https://example.com/update?id=43", PublishedAt: 2, SourceText: "More supported source text."},
+		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: StateGenerallyAvailable, URL: "https://example.com/update?id=42", PublishedAt: 1, SourceText: "Supported source text."},
+		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: StatePreview, URL: "https://example.com/update?id=43", PublishedAt: 2, SourceText: "More supported source text."},
+		{EntryKey: "third", Title: "Retirement: Legacy capability", State: StateRetirement, URL: "https://example.com/update?id=44", PublishedAt: 3, SourceText: "Retirement source text."},
 	}
-	events := make([]string, 0, 3)
+	events := make([]string, 0, 4)
 	report, err := RenderReport(
 		"microsoft-azure-updates",
 		"2026-W47",
@@ -99,7 +119,7 @@ func TestRenderReportSummarizesBeforeIntroduction(t *testing.T) {
 			return "Summary for " + value.EntryKey + ".", nil
 		},
 		func(feedName, week string, updates []SummarizedAnnouncement) (string, error) {
-			events = append(events, "introduction:"+updates[0].Announcement.EntryKey+","+updates[1].Announcement.EntryKey)
+			events = append(events, "introduction:"+updates[0].Announcement.EntryKey+","+updates[1].Announcement.EntryKey+","+updates[2].Announcement.EntryKey)
 			if feedName != "Microsoft Azure Updates" || week != "2026-W47" {
 				t.Fatalf("unexpected introduction arguments %q %q", feedName, week)
 			}
@@ -110,20 +130,67 @@ func TestRenderReportSummarizesBeforeIntroduction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEvents := []string{"summary:entry", "summary:second", "introduction:entry,second"}
+	wantEvents := []string{"summary:entry", "summary:second", "summary:third", "introduction:entry,second,third"}
 	if fmt.Sprint(events) != fmt.Sprint(wantEvents) {
 		t.Fatalf("unexpected order %v", events)
 	}
-	for _, expected := range []string{
-		"* [A \\[new\\] capability](https://example.com/update?id=42). Summary for entry.",
-		"This week featured 2 updates",
-	} {
-		if !strings.Contains(report, expected) {
-			t.Fatalf("report missing %q:\n%s", expected, report)
-		}
+	const expected = `This week featured 3 updates from Microsoft Azure Updates.
+
+AI and infrastructure feature prominently in this week's updates.
+
+Generally Available:
+
+* [A \[new\] capability](https://example.com/update?id=42). Summary for entry.
+
+Preview:
+
+* [Another capability](https://example.com/update?id=43). Summary for second.
+
+Retirement:
+
+* [Legacy capability](https://example.com/update?id=44). Summary for third.
+`
+	if report != expected {
+		t.Fatalf("unexpected report:\n--- got ---\n%s--- want ---\n%s", report, expected)
 	}
-	if strings.Index(report, "AI and infrastructure feature") > strings.Index(report, "Detailed list:") {
-		t.Fatal("introduction was rendered after the detail list")
+}
+
+func TestCleanAnnouncementTitle(t *testing.T) {
+	tests := map[string]string{
+		"[In preview] Public Preview: WAF Insights":                             "WAF Insights",
+		"[Launched] Generally Available: PostgreSQL upgrade":                    "PostgreSQL upgrade",
+		"Retirement: Azure AI Content Safety selected features":                 "Azure AI Content Safety selected features",
+		"[In preview] Limited Preview: Compute templates":                       "Compute templates",
+		"[In development] Private Preview: Project Nova":                        "Project Nova",
+		"[In preview] Generally Available: Azure DDoS Protection":               "Azure DDoS Protection",
+		"Generally Available: Route maps for Azure Route Server":                "Route maps for Azure Route Server",
+		"Public Preview: Azure Route Server dual-stack":                         "Azure Route Server dual-stack",
+		"[In preview] Pulic Preview: Azure Elastic SAN Next Generation":         "Azure Elastic SAN Next Generation",
+		"[Launched] Public Preview: Voice controls":                             "Voice controls",
+		"[Launched:] Generally Available: WAF Insights":                         "WAF Insights",
+		"[In preview:] : Public Preview WAF Insights":                           "WAF Insights",
+		"Launched: Generally Available: WAF Insights":                           "WAF Insights",
+		"Launched - Public Preview - WAF Insights":                              "WAF Insights",
+		"In preview Public Preview without a marker colon":                      "without a marker colon",
+		"[Launched][In preview] Public Preview: Combined markers":               "Combined markers",
+		"[Public Preview]: Feature without a second status":                     "Feature without a second status",
+		"Public Preview feature with no colon":                                  "feature with no colon",
+		"Generally Available feature with no colon":                             "feature with no colon",
+		"[Launched] General Availability: Feature with a status synonym":        "Feature with a status synonym",
+		"[Launched] General Available: Feature with a status typo":              "Feature with a status typo",
+		"GA: Feature with an abbreviated status":                                "Feature with an abbreviated status",
+		"Preview: A source title with a short release label":                    "A source title with a short release label",
+		"Announcing: Production Touch Ledger":                                   "Production Touch Ledger",
+		"Introducing the Microsoft Copilot harness: Unlocking multi-model work": "Introducing the Microsoft Copilot harness: Unlocking multi-model work",
+		"Scaling AI value without losing control: Lessons from Frontier Firms":  "Scaling AI value without losing control: Lessons from Frontier Firms",
+		"Ignite 2026: Building the frontier ecosystem":                          "Ignite 2026: Building the frontier ecosystem",
+		"PostgreSQL Like A Pro: Build and troubleshoot in VS Code":              "PostgreSQL Like A Pro: Build and troubleshoot in VS Code",
+		"[Unrelated annotation] Public Preview: Keep the source annotation":     "[Unrelated annotation] Public Preview: Keep the source annotation",
+	}
+	for input, expected := range tests {
+		if actual := cleanAnnouncementTitle(input); actual != expected {
+			t.Fatalf("cleanAnnouncementTitle(%q) = %q, want %q", input, actual, expected)
+		}
 	}
 }
 
@@ -344,7 +411,10 @@ func addEntry(t *testing.T, feed, key, revision, published, content, enriched st
 		t.Fatal(err)
 	}
 	writeJSONFile(t, filepath.Join(entry, "index.json"), map[string]any{
-		"entry_key": key, "current_revision": revision,
+		"entry_key":        key,
+		"current_revision": revision,
+		"state":            StateGenerallyAvailable,
+		"state_revision":   revision,
 	})
 	document := map[string]any{
 		"title":        "New Azure capability",

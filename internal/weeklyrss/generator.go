@@ -21,6 +21,11 @@ import (
 )
 
 const (
+	StateGenerallyAvailable = "Generally Available"
+	StatePreview            = "Preview"
+	StateRetirement         = "Retirement"
+	StateOther              = "Other"
+
 	SummaryPrompt = `Summarize the supplied announcement in concise, neutral prose. Return only the summary.
 
 Focus on the main change and its defining capability: what changed and what it enables. Skip unimportant details.
@@ -49,10 +54,73 @@ Aim for one sentence of no more than 30 words. Stop once the useful overview is 
 )
 
 var (
-	revisionName = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	weekName     = regexp.MustCompile(`^(\d{4})-W(\d{2})$`)
-	integerName  = regexp.MustCompile(`^-?\d+$`)
-	summaryLabel = regexp.MustCompile(`(?i)^(?:summary\s*:\s*|[-*]\s+)`)
+	revisionName       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	weekName           = regexp.MustCompile(`^(\d{4})-W(\d{2})$`)
+	integerName        = regexp.MustCompile(`^-?\d+$`)
+	summaryLabel       = regexp.MustCompile(`(?i)^(?:summary\s*:\s*|[-*]\s+)`)
+	lifecycleBracket   = regexp.MustCompile(`^\[[^]]+\]`)
+	announcementStates = []string{
+		StateGenerallyAvailable,
+		StatePreview,
+		StateRetirement,
+		StateOther,
+	}
+	lifecycleStatusPrefixes = []string{
+		"generally available",
+		"general availability",
+		"general available",
+		"public preview",
+		"private preview",
+		"limited preview",
+		"pulic preview",
+		"retirement",
+		"preview",
+		"ga",
+		"announcing",
+	}
+	lifecycleLeadPrefixes = []string{
+		"in public preview",
+		"in private preview",
+		"in limited preview",
+		"in development",
+		"in preview",
+		"generally available",
+		"general availability",
+		"general available",
+		"public preview",
+		"private preview",
+		"limited preview",
+		"pulic preview",
+		"preview",
+		"launched",
+		"retiring",
+		"retired",
+		"retirement",
+		"deprecated",
+		"deprecation",
+		"ga",
+	}
+	lifecycleBracketLabels = map[string]struct{}{
+		"launched":             {},
+		"in preview":           {},
+		"in public preview":    {},
+		"in private preview":   {},
+		"in limited preview":   {},
+		"in development":       {},
+		"retiring":             {},
+		"retired":              {},
+		"retirement":           {},
+		"deprecated":           {},
+		"deprecation":          {},
+		"generally available":  {},
+		"general availability": {},
+		"public preview":       {},
+		"private preview":      {},
+		"limited preview":      {},
+		"pulic preview":        {},
+		"preview":              {},
+		"ga":                   {},
+	}
 )
 
 type InputError struct {
@@ -71,6 +139,7 @@ func (e *InputError) Unwrap() error {
 type Announcement struct {
 	EntryKey    string
 	Title       string
+	State       string
 	URL         string
 	PublishedAt int64
 	SourceText  string
@@ -178,6 +247,17 @@ func CollectAnnouncements(sourceDirectory, week string) (string, []Announcement,
 			return nil
 		}
 
+		state, err := requireText(index["state"], fmt.Sprintf("%s state", path))
+		if err != nil {
+			return err
+		}
+		if !validAnnouncementState(state) {
+			return &InputError{Message: fmt.Sprintf("%s contains an unsupported state %q", path, state)}
+		}
+		stateRevision, err := requireRawString(index["state_revision"])
+		if err != nil || stateRevision != revision {
+			return &InputError{Message: fmt.Sprintf("%s state does not match current_revision", path)}
+		}
 		title, err := requireText(document["title"], fmt.Sprintf("%s title", revisionPath))
 		if err != nil {
 			return err
@@ -206,6 +286,7 @@ func CollectAnnouncements(sourceDirectory, week string) (string, []Announcement,
 		announcements = append(announcements, Announcement{
 			EntryKey:    entryKey,
 			Title:       title,
+			State:       state,
 			URL:         announcementURL,
 			PublishedAt: publishedAt,
 			SourceText:  source,
@@ -400,6 +481,9 @@ func RenderReport(
 	}
 	summarized := make([]SummarizedAnnouncement, 0, count)
 	for index, announcement := range announcements {
+		if !validAnnouncementState(announcement.State) {
+			return "", fmt.Errorf("announcement %s has unsupported state %q", announcement.URL, announcement.State)
+		}
 		_, _ = fmt.Fprintf(progress, "summarizing %d/%d: %s\n", index+1, count, announcement.Title)
 		summary, err := summarize(announcement)
 		if err != nil {
@@ -425,21 +509,36 @@ func RenderReport(
 		fmt.Sprintf("This week featured %d %s from %s.", count, noun, feedName),
 		"",
 		markdownText(introduction),
-		"",
-		"Detailed list:",
-		"",
 	}
+	grouped := make(map[string][]SummarizedAnnouncement, len(announcementStates))
 	for _, update := range summarized {
-		announcementURL, err := markdownURL(update.Announcement.URL)
-		if err != nil {
-			return "", err
+		grouped[update.Announcement.State] = append(
+			grouped[update.Announcement.State],
+			update,
+		)
+	}
+	for _, state := range announcementStates {
+		updates := grouped[state]
+		if len(updates) == 0 {
+			continue
 		}
-		lines = append(lines, fmt.Sprintf(
-			"* [%s](%s). %s",
-			markdownText(update.Announcement.Title),
-			announcementURL,
-			markdownText(update.Summary),
-		))
+		lines = append(lines, "", state+":", "")
+		for _, update := range updates {
+			announcementURL, err := markdownURL(update.Announcement.URL)
+			if err != nil {
+				return "", err
+			}
+			title := cleanAnnouncementTitle(update.Announcement.Title)
+			if title == "" {
+				return "", fmt.Errorf("announcement %s has no display title", announcementURL)
+			}
+			lines = append(lines, fmt.Sprintf(
+				"* [%s](%s). %s",
+				markdownText(title),
+				announcementURL,
+				markdownText(update.Summary),
+			))
+		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil
 }
@@ -704,6 +803,116 @@ func markdownText(value string) string {
 		"`", "\\`",
 	)
 	return replacer.Replace(value)
+}
+
+func cleanAnnouncementTitle(value string) string {
+	value = strings.TrimSpace(value)
+	hadLifecyclePrefix := false
+	for {
+		advanced := false
+		match := lifecycleBracket.FindStringIndex(value)
+		if match != nil && match[0] == 0 {
+			label := lifecycleLabel(value[1 : match[1]-1])
+			if _, ok := lifecycleBracketLabels[label]; ok {
+				hadLifecyclePrefix = true
+				advanced = true
+				value = strings.TrimSpace(value[match[1]:])
+				value = trimLifecycleSeparator(value)
+			}
+		}
+		if !advanced {
+			for _, prefix := range lifecycleLeadPrefixes {
+				remaining, ok := stripLifecyclePrefix(value, prefix, true)
+				if ok {
+					hadLifecyclePrefix = true
+					advanced = true
+					value = remaining
+					break
+				}
+			}
+		}
+		if !advanced {
+			break
+		}
+	}
+
+	for {
+		prefix, remaining, found := strings.Cut(value, ":")
+		if !found || !lifecycleStatusLabel(prefix) {
+			break
+		}
+		value = strings.TrimSpace(remaining)
+		hadLifecyclePrefix = true
+	}
+
+	for _, prefix := range lifecycleStatusPrefixes {
+		remaining, ok := stripLifecyclePrefix(value, prefix, hadLifecyclePrefix)
+		if ok {
+			return remaining
+		}
+	}
+	return value
+}
+
+func lifecycleStatusLabel(value string) bool {
+	label := lifecycleLabel(value)
+	for _, prefix := range lifecycleStatusPrefixes {
+		if label == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+func stripLifecyclePrefix(value, prefix string, allowWhitespaceSeparator bool) (string, bool) {
+	if len(value) < len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+		return value, false
+	}
+	remainder := value[len(prefix):]
+	trimmed := strings.TrimSpace(remainder)
+	if remaining, separated := trimLifecycleColonOrDash(trimmed); separated {
+		return remaining, true
+	}
+	switch {
+	case allowWhitespaceSeparator && trimmed != "" && len(trimmed) < len(remainder):
+		return trimmed, true
+	case trimmed == "" && len(trimmed) < len(remainder):
+		return "", true
+	default:
+		return value, false
+	}
+}
+
+func trimLifecycleSeparator(value string) string {
+	remaining, _ := trimLifecycleColonOrDash(value)
+	return strings.TrimSpace(remaining)
+}
+
+func trimLifecycleColonOrDash(value string) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	for _, separator := range []string{":", "-", "\u2013", "\u2014"} {
+		if strings.HasPrefix(trimmed, separator) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, separator)), true
+		}
+	}
+	return trimmed, false
+}
+
+func lifecycleLabel(value string) string {
+	value = strings.TrimSpace(value)
+	for strings.HasSuffix(value, ":") {
+		value = strings.TrimSpace(strings.TrimSuffix(value, ":"))
+	}
+	return strings.ToLower(strings.Join(strings.Fields(value), " "))
+}
+
+func validAnnouncementState(value string) bool {
+	for _, state := range announcementStates {
+		if value == state {
+			return true
+		}
+	}
+	return false
 }
 
 func markdownURL(value string) (string, error) {

@@ -183,10 +183,12 @@ Each selected announcement is summarized independently by the published
 Nemotron model using only its announcement content and the neutral-source
 prompt in the Go `generate-weekly-rss` command. Per-announcement content is
 not truncated. After every item is covered, a second model pass uses all
-completed titles and summaries to write a neutral two- or three-sentence
-introduction before the detailed list. The aggregate introduction input is
-compacted as needed so every selected update remains represented within the
-configured source limit. The workflow writes one
+completed titles and summaries to write a neutral introduction. The aggregate
+introduction input is compacted as needed so every selected update remains
+represented within the configured source limit. The report groups updates by
+the archived `state` into `Generally Available`, `Preview`, `Retirement`, and
+`Other` sections, and removes matching lifecycle prefixes from link titles.
+The workflow writes one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the
 corresponding source archive branch, preserving reports from earlier weeks.
 The workflow can also be started manually with an optional `week_number` from 1
