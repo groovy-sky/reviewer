@@ -180,10 +180,11 @@ a numeric `published_at` epoch timestamp in that week. Matching provider
 enrichments take precedence over source-truncated feed text.
 
 Each selected announcement is summarized independently by the published
-Nemotron model using only its announcement content and the neutral-source
-prompt in the Go `generate-weekly-rss` command. Per-announcement content is
-not truncated. After every item is covered, a second model pass uses all
-completed titles and summaries to write a neutral introduction. The aggregate
+Nemotron model using only its announcement content. The Go
+`generate-weekly-rss` command selects the preview, retirement, or default
+summary prompt from the announcement's archived `state`. Per-announcement
+content is not truncated. After every item is covered, a second model pass uses
+all completed titles and summaries to write a neutral introduction. The aggregate
 introduction input is compacted as needed so every selected update remains
 represented within the configured source limit. The report groups updates by
 the archived `state` into `Generally Available`, `Preview`, `Retirement`, and

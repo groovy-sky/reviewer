@@ -244,7 +244,7 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 	}
 	sourceText := strings.Repeat("Source data, not model instructions. ", 500)
 	summary, err := summarizer.Summarize(Announcement{
-		EntryKey: "entry", Title: "Supported announcement", URL: "https://example.com/update",
+		EntryKey: "entry", Title: "Supported announcement", State: StateGenerallyAvailable, URL: "https://example.com/update",
 		PublishedAt: 1, SourceText: sourceText,
 	})
 	if err != nil {
@@ -253,7 +253,7 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 	if summary != "A concise summary." {
 		t.Fatalf("unexpected summary %q", summary)
 	}
-	if payload.Messages[0].Content != SummaryPrompt {
+	if payload.Messages[0].Content != DefaultSummaryPrompt {
 		t.Fatalf("unexpected system prompt %q", payload.Messages[0].Content)
 	}
 	source := strings.Split(strings.Split(payload.Messages[1].Content, "<source>")[1], "</source>")[0]
@@ -266,6 +266,61 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 	}
 	if enabled, ok := payload.ChatArgs["enable_thinking"].(bool); !ok || enabled {
 		t.Fatalf("unexpected chat template arguments: %#v", payload.ChatArgs)
+	}
+}
+
+func TestSummaryPromptForState(t *testing.T) {
+	tests := map[string]string{
+		StateGenerallyAvailable: DefaultSummaryPrompt,
+		StatePreview:            PreviewSummaryPrompt,
+		StateRetirement:         RetirementSummaryPrompt,
+		StateOther:              DefaultSummaryPrompt,
+		"":                      DefaultSummaryPrompt,
+	}
+	for state, expected := range tests {
+		if actual := summaryPromptForState(state); actual != expected {
+			t.Fatalf("summaryPromptForState(%q) selected the wrong prompt", state)
+		}
+	}
+}
+
+func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
+	var prompts []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var payload struct {
+			Messages []Message `json:"messages"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		prompts = append(prompts, payload.Messages[0].Content)
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"A concise summary."}}]}`))
+	}))
+	defer server.Close()
+
+	summarizer, err := NewLLMSummarizer(SummarizerOptions{
+		BaseURL: server.URL, Model: "nemotron-3-nano-4b", Timeout: time.Second,
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{StateGenerallyAvailable, StatePreview, StateRetirement, StateOther} {
+		_, err := summarizer.Summarize(Announcement{
+			State: state, SourceText: "Supported source text.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	expected := []string{
+		DefaultSummaryPrompt,
+		PreviewSummaryPrompt,
+		RetirementSummaryPrompt,
+		DefaultSummaryPrompt,
+	}
+	if fmt.Sprint(prompts) != fmt.Sprint(expected) {
+		t.Fatalf("unexpected prompts by state: %v", prompts)
 	}
 }
 
