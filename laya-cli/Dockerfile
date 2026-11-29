@@ -1,4 +1,4 @@
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS cpp-builder
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS cpp-builder
 
 ARG LLAMA_CPP_REF=47d6192fce301f627c4d3e1c6910588c364dce0e
 
@@ -33,7 +33,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /out/laya \
     ./cmd/laya
 
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/reviewer"
 
