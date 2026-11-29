@@ -1,8 +1,12 @@
-ARG LLAMA_CPP_IMAGE=ghcr.io/ggml-org/llama.cpp:server-b12627
+ARG LLAMA_CPP_IMAGE
 FROM ${LLAMA_CPP_IMAGE}
 
 ARG MODEL_FILENAME
+ARG MODEL_REVISION
+ARG MODEL_SHA256
 COPY models/${MODEL_FILENAME} /models/${MODEL_FILENAME}
 
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/reviewer"
 LABEL org.opencontainers.image.description="llama.cpp runtime with a bundled model for reviewer"
+LABEL org.opencontainers.image.model.revision="${MODEL_REVISION}"
+LABEL org.opencontainers.image.model.sha256="${MODEL_SHA256}"

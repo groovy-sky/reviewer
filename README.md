@@ -16,8 +16,10 @@ update text, a file, or stdin.
 
 ## Requirements
 
-- Docker with Docker Compose
-- Go 1.24 or newer
+- Docker with Docker Compose v2
+- GNU Make and Bash
+- Go 1.26 or newer
+- `curl` and an available SHA-256 utility
 - enough Docker storage for a model image
 - internet access to GHCR and the configured Microsoft MCP endpoints
 
@@ -29,10 +31,17 @@ GHCR by the `Publish model images` workflow. They contain one of:
 | NVIDIA Nemotron 3 Nano 4B, Q4_K_M | `ghcr.io/groovy-sky/reviewer:nemotron-3-nano-4b` |
 | LiquidAI LFM2.5 2.6B, Q8_0 | `ghcr.io/groovy-sky/reviewer:lfm25-2-6b` |
 
+Model repositories, immutable revisions, SHA-256 checksums, image tags, and
+aliases are defined once in `scripts/model-config.sh`. Local downloads and
+published images must match that metadata. The model image workflow builds and
+smoke-tests an image locally before pushing the immutable source-SHA tag and
+the model tag.
+
 State and area classification uses the separate
 [`laya-cli`](laya-cli/README.md) nested Go module and
 `ghcr.io/groovy-sky/reviewer-laya:latest`. The `Publish Laya image` workflow
-builds that runtime image whenever `laya-cli/` changes.
+builds and smoke-tests that runtime image before publishing it whenever
+`laya-cli/` changes.
 
 ## Quick start
 
@@ -50,6 +59,10 @@ make up MODEL=lfm25
 
 The published images currently target Linux `amd64`. The OpenAI-compatible
 endpoint is bound only to `127.0.0.1:8080`.
+
+Copy `.env.example` to `.env` to override Compose or Make defaults. `.env` is
+loaded by Make and Docker Compose; when invoking the compiled CLI directly,
+export the required `REVIEWER_*` variables in the shell.
 
 Check the model and both MCP connections:
 
@@ -87,6 +100,17 @@ Build the state and area classifier client locally with:
 ```bash
 make build-laya
 ```
+
+Download the pinned, checksum-verified Laya model and start its persistent local
+daemon with:
+
+```bash
+make up-laya
+```
+
+The Laya CLI defaults to `127.0.0.1:18080`; the persistent daemon avoids
+starting one llama.cpp process per classification. The `laya` Compose profile
+is stopped by `make down` together with the review model.
 
 ## What the review contains
 
@@ -169,7 +193,9 @@ reviewer only falls back to the page text if neither URL identifies the update.
 | `--max-evidence` | `6` | maximum evidence blocks in the prompt |
 | `REVIEWER_LLM_API_KEY` | unset | optional Bearer token |
 
-Copy `.env.example` to `.env` to customize Docker Compose.
+The main preset is selected by `REVIEWER_MODEL` (`nemotron` or `lfm25`) in
+`.env` or by `make MODEL=...`. Model names and artifact metadata come from
+`scripts/model-config.sh`; avoid duplicating them in local overrides.
 
 ## Verification
 
@@ -177,15 +203,20 @@ Copy `.env.example` to `.env` to customize Docker Compose.
 make verify
 ```
 
-This runs the Go tests and vet checks, validates Compose, and checks the model
-download script. Tests use in-process fake MCP and llama.cpp servers. The
-`Publish model images` workflow downloads and packages the large models
-separately.
+This runs race-enabled tests and vet checks for both Go modules, checks that
+`go mod tidy` is clean, validates Compose (including the Laya profile), and
+checks the model scripts and presets. Tests use in-process fake MCP and
+llama.cpp servers. The `Publish model images` workflow downloads and packages
+the large models separately after verifying their pinned revisions and
+checksums.
 
 ## Weekly RSS summaries
 
-The `Weekly RSS summaries` workflow runs at 23:00 UTC every Sunday. It uses the
-current ISO year and week, checks each `rss*` archive branch in
+The `Weekly RSS summaries` workflow runs at 06:17 UTC every Monday, after the
+Sunday `rsscollector` archive run. A scheduled invocation selects the preceding
+completed ISO week, even if GitHub delays the job. A manual invocation without
+explicit inputs selects the current UTC ISO week. The workflow checks each
+`rss*` archive branch in
 `groovy-sky/rsscollector`, and selects only entries whose current revision has
 a numeric `published_at` epoch timestamp in that week. Matching provider
 enrichments take precedence over source-truncated feed text.
@@ -214,13 +245,17 @@ The area taxonomy is `Data & Databases`, `AI & Agents`,
 `Developer Tools & Data`, and `Other`.
 The workflow stores state and area classifications in a temporary cache, then
 stops Laya before starting the summary model so both large models are not
-resident at the same time.
+resident at the same time. The Laya model comes from the same pinned artifact
+configuration and is checksum-checked before use.
 The workflow writes one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the
 corresponding source archive branch, preserving reports from earlier weeks.
-The workflow can also be started manually with an optional `week_number` from 1
-to 53 and `iso_year`. Omitted values default to the current UTC ISO week and
-year.
+An individual branch failure no longer prevents the remaining branches from
+being classified, summarized, and published. The workflow records branch
+errors and marks the job failed only after all independent feeds have been
+processed. The workflow can also be started manually with an optional
+`week_number` from 1 to 53 and `iso_year`; omitted values default to the
+current UTC ISO week and year for manual runs.
 
 Both automation utilities are native Go commands and can be run locally with
 `go run ./cmd/generate-weekly-rss --laya ./laya-cli/laya` and

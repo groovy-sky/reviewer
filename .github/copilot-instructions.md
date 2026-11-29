@@ -41,9 +41,12 @@ metadata back into rsscollector branches.
   llama.cpp `/v1/systemone` client. Its own `go.mod`, `Dockerfile`, README,
   tests, and image label belong to reviewer.
 - `configs/mcp.example.json`: MCP server and tool configuration template.
+- `scripts/model-config.sh`: authoritative review, LFM2.5, and Laya artifact
+  repository, immutable revision, checksum, filename, image-tag, and alias
+  metadata.
 - `scripts/download-model.sh`: model download helper.
 - `Dockerfile.model`: packaged review-model image.
-- `compose.yaml`: local review-model service.
+- `compose.yaml`: local review-model and optional Laya services.
 - `.github/workflows/weekly-rss-summaries.yml`: weekly classification,
   summarization, and publication.
 - `.github/workflows/laya-image.yml`: reviewer-owned Laya image publication as
@@ -74,6 +77,12 @@ Classification results are runtime report metadata. They must not be committed
 to rsscollector archive branches or added to reviewer reports unless a future
 format change explicitly requires it.
 
+Scheduled publication runs Monday after rsscollector has completed the Sunday
+archive window and targets the preceding completed ISO week. Manual runs
+without inputs target the current week. Process each archive branch
+independently and report branch errors after all remaining branches have been
+handled.
+
 ## Classification invariants
 
 - Valid states are `Generally Available`, `Preview`, `Retirement`, and `Other`.
@@ -92,6 +101,19 @@ and section order are behavior and require tests.
 Do not split every colon from an update title. Only remove a colon-delimited
 prefix when the text before the colon is a recognized lifecycle/announcement
 label; preserve normal titles such as `Ignite 2026: Building ...`.
+
+## Runtime and release invariants
+
+- Model downloads must use the immutable revision and checksum in
+  `scripts/model-config.sh`; do not reintroduce `main` downloads.
+- Build and smoke-test model and Laya runtime images before pushing mutable
+  tags. Preserve an immutable commit-SHA tag for each tested image.
+- Treat Make and Compose as the supported local orchestration. Make loads
+  `.env`, while a directly executed CLI only reads exported process variables.
+- The review and Laya Go modules target the current supported Go toolchain
+  (Go 1.26 in this revision) and must remain tidy under `go mod tidy`.
+- GitHub Actions references must stay pinned to full commit SHAs. Dependabot
+  owns routine Go, action, and Laya base-image updates.
 
 ## Cross-repository contract
 
@@ -115,9 +137,10 @@ Run from the reviewer root:
 go mod tidy
 git diff --exit-code -- go.mod go.sum
 go vet ./...
-go test ./...
+go test -race ./...
 docker compose config --quiet
-bash -n scripts/download-model.sh
+docker compose --profile laya config --quiet
+bash -n scripts/download-model.sh scripts/model-config.sh
 ```
 
 Also verify the nested module:

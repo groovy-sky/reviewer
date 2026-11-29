@@ -7,6 +7,7 @@ on:
     paths:
       - Dockerfile.model
       - scripts/download-model.sh
+      - scripts/model-config.sh
       - cmd/test-model/**
       - internal/modeltest/**
       - .github/workflows/publish-models.yml
@@ -15,61 +16,68 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: publish-models-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - model: nemotron
-            tag: nemotron-3-nano-4b
-            alias: nemotron-3-nano-4b
-            filename: NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
-          - model: lfm25
-            tag: lfm25-2-6b
-            alias: lfm25-2-6b
-            filename: LFM2.5-2.6B-Q8_0.gguf
+        model: [nemotron, lfm25]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
+      - name: Load model configuration
+        shell: bash
+        run: ./scripts/model-config.sh "${{ matrix.model }}" >> "$GITHUB_ENV"
       - name: Download model
         env:
           REVIEWER_MODEL: ${{ matrix.model }}
-          REVIEWER_MODEL_FILENAME: ${{ matrix.filename }}
         run: ./scripts/download-model.sh
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Build and push
-        uses: docker/build-push-action@v6
+          password: ${{ github.token }}
+      - name: Build model image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile.model
-          push: true
+          load: true
+          push: false
           platforms: linux/amd64
           build-args: |
-            LLAMA_CPP_IMAGE=ghcr.io/ggml-org/llama.cpp:server-b12627
-            MODEL_FILENAME=${{ matrix.filename }}
+            LLAMA_CPP_IMAGE=${{ env.LLAMA_CPP_IMAGE }}
+            MODEL_FILENAME=${{ env.REVIEWER_MODEL_FILENAME }}
+            MODEL_REVISION=${{ env.REVIEWER_MODEL_REVISION }}
+            MODEL_SHA256=${{ env.REVIEWER_MODEL_SHA256 }}
           tags: |
-            ghcr.io/groovy-sky/reviewer:${{ matrix.tag }}
-            ghcr.io/groovy-sky/reviewer:${{ matrix.tag }}-${{ github.sha }}
-      - name: Test published model
+            ghcr.io/groovy-sky/reviewer:${{ env.REVIEWER_MODEL_TAG }}
+            ghcr.io/groovy-sky/reviewer:${{ env.REVIEWER_MODEL_TAG }}-${{ github.sha }}
+          cache-from: type=gha,scope=model-${{ matrix.model }}
+          cache-to: type=gha,mode=max,scope=model-${{ matrix.model }}
+      - name: Start local model image
+        shell: bash
         run: |
           docker run --detach \
             --name reviewer-model \
             --publish 127.0.0.1:8080:8080 \
-            ghcr.io/groovy-sky/reviewer:${{ matrix.tag }} \
-            --model /models/${{ matrix.filename }} \
-            --alias ${{ matrix.alias }} \
+            "ghcr.io/groovy-sky/reviewer:${REVIEWER_MODEL_TAG}" \
+            --model "/models/${REVIEWER_MODEL_FILENAME}" \
+            --alias "${REVIEWER_MODEL_NAME}" \
             --host 0.0.0.0 \
             --port 8080 \
             --ctx-size 16384
@@ -77,18 +85,32 @@ jobs:
             if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
               exit 0
             fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' reviewer-model 2>/dev/null)" != "true" ]]; then
+              docker logs reviewer-model
+              exit 1
+            fi
             sleep 5
           done
           docker logs reviewer-model
           exit 1
       - name: Generate article responses
+        shell: bash
         run: |
           go run ./cmd/test-model \
-            --model "${{ matrix.alias }}" \
+            --model "${REVIEWER_MODEL_NAME}" \
             --article testdata/copilot-harness-article.txt \
-            --output "results/${{ matrix.model }}.md"
+            --output "results/${REVIEWER_MODEL_TAG}.md"
       - name: Upload model response
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: model-response-${{ matrix.model }}
-          path: results/${{ matrix.model }}.md
+          path: results/${{ env.REVIEWER_MODEL_TAG }}.md
+      - name: Push tested image
+        shell: bash
+        run: |
+          docker push "ghcr.io/groovy-sky/reviewer:${REVIEWER_MODEL_TAG}-${GITHUB_SHA}"
+          docker push "ghcr.io/groovy-sky/reviewer:${REVIEWER_MODEL_TAG}"
+      - name: Stop model
+        if: always()
+        shell: bash
+        run: docker rm --force reviewer-model >/dev/null 2>&1 || true

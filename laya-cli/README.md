@@ -6,7 +6,7 @@ is mounted at runtime rather than stored in the image.
 
 ## Build
 
-Build the binary:
+Build the binary with Go 1.26 or newer:
 
 ```sh
 cd laya-cli
@@ -21,29 +21,34 @@ docker build -t reviewer-laya:latest .
 ```
 
 The Docker build accepts `--build-arg LLAMA_CPP_REF=<branch-or-commit>` for
-pinning the llama.cpp source revision.
+changing the pinned llama.cpp source revision.
 
 `.github/workflows/laya-image.yml` publishes the same multi-stage image to
 `ghcr.io/<owner>/reviewer-laya` when `laya-cli/` changes on `main`. It
 publishes `latest` plus a commit-SHA tag, while the weekly RSS workflow pulls
 the published image instead of compiling llama.cpp for every classification.
+The image workflow smoke-tests both included executables before either tag is
+pushed.
 
 The default amd64 build may require AVX2, FMA, F16C, BMI2, and SSE4.2 CPU
 instructions; run it on a compatible host.
 
 ## Model
 
-Download the quantized model separately and name it `laya.gguf`:
+From the reviewer root, download the pinned quantized model and verify its
+SHA-256 checksum:
 
 ```sh
-mkdir -p models
-curl --fail --location \
-  -o models/laya.gguf \
-  https://huggingface.co/ggml-org/Laya-GGUF/resolve/main/Laya-Q8_0.gguf
+make model-laya
 ```
 
 The mounted file must be readable by the image's UID 10001. A different model
-path can be supplied with `--model` or `LAYA_MODEL`.
+path can be supplied with `--model` or `LAYA_MODEL`. To run the published
+runtime persistently for local weekly-RSS work:
+
+```sh
+make up-laya
+```
 
 ## Use
 

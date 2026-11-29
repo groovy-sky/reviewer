@@ -22,3 +22,36 @@ services:
       retries: 60
       start_period: 30s
     stop_grace_period: 15s
+
+  laya:
+    profiles: ["laya"]
+    image: ${REVIEWER_LAYA_IMAGE:-ghcr.io/groovy-sky/reviewer-laya:latest}
+    init: true
+    entrypoint: ["/usr/local/bin/llama-server"]
+    command:
+      - -m
+      - /models/laya.gguf
+      - --host
+      - 127.0.0.1
+      - --port
+      - "18080"
+      - -c
+      - ${LAYA_CTX_SIZE:-2048}
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+      - --parallel
+      - "1"
+    environment:
+      LLAMA_ARG_THREADS: ${LAYA_THREADS:-2}
+    volumes:
+      - ${LAYA_MODEL_PATH:-./models/laya.gguf}:/models/laya.gguf:ro
+    network_mode: host
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:18080/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 15s
+    stop_grace_period: 15s

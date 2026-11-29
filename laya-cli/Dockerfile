@@ -1,4 +1,4 @@
-FROM alpine:3.21 AS cpp-builder
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS cpp-builder
 
 ARG LLAMA_CPP_REF=47d6192fce301f627c4d3e1c6910588c364dce0e
 
@@ -21,7 +21,7 @@ RUN git init /src/llama.cpp \
     && cmake --build build --target llama-server --parallel \
     && strip build/bin/llama-server
 
-FROM golang:1.24-alpine AS go-builder
+FROM golang:1.26-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS go-builder
 
 WORKDIR /src/laya-cli
 COPY go.mod ./
@@ -33,7 +33,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /out/laya \
     ./cmd/laya
 
-FROM alpine:3.21
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 LABEL org.opencontainers.image.source="https://github.com/groovy-sky/reviewer"
 

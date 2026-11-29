@@ -1,22 +1,21 @@
-.PHONY: build build-laya model build-model up down doctor test verify
+.PHONY: build build-laya model build-model model-laya up up-laya down doctor test verify
+
+SHELL := /bin/bash
+.SHELLFLAGS := -euo pipefail -c
+-include .env
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-MODEL ?= nemotron
-LLAMA_CPP_IMAGE ?= ghcr.io/ggml-org/llama.cpp:server-b12627
+MODEL ?= $(if $(REVIEWER_MODEL),$(REVIEWER_MODEL),nemotron)
 
-ifeq ($(MODEL),nemotron)
-MODEL_TAG=nemotron-3-nano-4b
-MODEL_FILENAME=NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
-MODEL_NAME=nemotron-3-nano-4b
-else ifeq ($(MODEL),lfm25)
-MODEL_TAG=lfm25-2-6b
-MODEL_FILENAME=LFM2.5-2.6B-Q8_0.gguf
-MODEL_NAME=lfm25-2-6b
-else
+export REVIEWER_MODEL REVIEWER_MODEL_IMAGE REVIEWER_LLM_URL REVIEWER_LLM_MODEL
+export REVIEWER_LLM_API_KEY REVIEWER_LAYA_IMAGE LLAMA_CPP_IMAGE
+export LLAMA_HOST_PORT LLAMA_CTX_SIZE LAYA_CTX_SIZE LAYA_THREADS
+export LAYA_MODEL_PATH
+export MODEL_IMAGE
+
+ifneq ($(filter $(MODEL),nemotron lfm25),$(MODEL))
 $(error MODEL must be nemotron or lfm25)
 endif
-
-MODEL_IMAGE ?= ghcr.io/groovy-sky/reviewer:$(MODEL_TAG)
 
 build:
 	go build -trimpath -ldflags "-X github.com/groovy-sky/reviewer/internal/cli.Version=$(VERSION)" -o bin/reviewer ./cmd/reviewer
@@ -27,31 +26,63 @@ build-laya:
 model:
 	REVIEWER_MODEL=$(MODEL) ./scripts/download-model.sh
 
+model-laya:
+	REVIEWER_MODEL=laya ./scripts/download-model.sh
+
 build-model: model
+	@source ./scripts/model-config.sh; \
+	load_reviewer_model_config "$(MODEL)"; \
+	local_image="$${MODEL_IMAGE:-reviewer-model:$${MODEL_CONFIG_TAG}}"; \
 	docker build -f Dockerfile.model \
-		--build-arg LLAMA_CPP_IMAGE=$(LLAMA_CPP_IMAGE) \
-		--build-arg MODEL_FILENAME=$(MODEL_FILENAME) \
-		-t reviewer-model:$(MODEL_TAG) .
+		--build-arg "LLAMA_CPP_IMAGE=$${MODEL_CONFIG_LLAMA_CPP_IMAGE}" \
+		--build-arg "MODEL_FILENAME=$${MODEL_CONFIG_FILENAME}" \
+		--build-arg "MODEL_REVISION=$${MODEL_CONFIG_REVISION}" \
+		--build-arg "MODEL_SHA256=$${MODEL_CONFIG_SHA256}" \
+		-t "$${local_image}" .
 
 up:
-	REVIEWER_MODEL_IMAGE=$(MODEL_IMAGE) \
-	REVIEWER_MODEL_FILENAME=$(MODEL_FILENAME) \
-	REVIEWER_MODEL_NAME=$(MODEL_NAME) \
-	REVIEWER_LLM_MODEL=$(MODEL_NAME) \
+	@source ./scripts/model-config.sh; \
+	load_reviewer_model_config "$(MODEL)"; \
+	image="$${MODEL_IMAGE:-$${REVIEWER_MODEL_IMAGE:-ghcr.io/groovy-sky/reviewer:$${MODEL_CONFIG_TAG}}}"; \
+	if [[ -z "$${MODEL_IMAGE:-}" && -z "$${REVIEWER_MODEL_IMAGE:-}" ]]; then \
+		REVIEWER_MODEL_IMAGE="$${image}" docker compose pull model; \
+	fi; \
+	REVIEWER_MODEL_IMAGE="$${image}" \
+	REVIEWER_MODEL_FILENAME="$${MODEL_CONFIG_FILENAME}" \
+	REVIEWER_MODEL_NAME="$${MODEL_CONFIG_NAME}" \
+	REVIEWER_LLM_MODEL="$${REVIEWER_LLM_MODEL:-$${MODEL_CONFIG_NAME}}" \
 		docker compose up -d --wait model
 
+up-laya: model-laya
+	@if [[ -z "$${REVIEWER_LAYA_IMAGE:-}" ]]; then \
+		docker compose --profile laya pull laya; \
+	fi; \
+	docker compose --profile laya up -d --wait laya
+
 down:
-	docker compose down
+	docker compose --profile laya down
 
 doctor: build
-	REVIEWER_LLM_MODEL=$(MODEL_NAME) ./bin/reviewer doctor
+	@source ./scripts/model-config.sh; \
+	load_reviewer_model_config "$(MODEL)"; \
+	REVIEWER_LLM_MODEL="$${REVIEWER_LLM_MODEL:-$${MODEL_CONFIG_NAME}}" \
+		./bin/reviewer doctor
 
 test:
-	go test ./...
-	cd laya-cli && go test ./...
+	go test -race ./...
+	cd laya-cli && go test -race ./...
 
 verify: test
+	go mod tidy
+	git diff --exit-code -- go.mod go.sum
 	go vet ./...
-	cd laya-cli && go vet ./...
+	cd laya-cli; \
+		go mod tidy; \
+		git diff --exit-code -- go.mod go.sum; \
+		go vet ./...
 	docker compose config --quiet
-	bash -n scripts/download-model.sh
+	docker compose --profile laya config --quiet
+	bash -n scripts/download-model.sh scripts/model-config.sh
+	./scripts/model-config.sh nemotron >/dev/null
+	./scripts/model-config.sh lfm25 >/dev/null
+	./scripts/model-config.sh laya >/dev/null

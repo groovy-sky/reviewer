@@ -2,32 +2,54 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Test
-        run: go test ./...
-      - name: Verify laya-cli module
-        working-directory: laya-cli
+      - name: Verify root module
+        shell: bash
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+          go mod verify
           go vet ./...
           go test -race ./...
-      - name: Vet
-        run: go vet ./...
+      - name: Verify Laya module
+        working-directory: laya-cli
+        shell: bash
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          go mod verify
+          go vet ./...
+          go test -race ./...
+          CGO_ENABLED=0 go build -trimpath -o /tmp/reviewer-laya ./cmd/laya
       - name: Validate Compose
-        run: docker compose config --quiet
-      - name: Validate model script
-        run: bash -n scripts/download-model.sh
+        shell: bash
+        run: |
+          docker compose config --quiet
+          docker compose --profile laya config --quiet
+      - name: Validate scripts
+        shell: bash
+        run: |
+          bash -n scripts/download-model.sh scripts/model-config.sh
+          scripts/model-config.sh nemotron >/dev/null
+          scripts/model-config.sh lfm25 >/dev/null
+          scripts/model-config.sh laya >/dev/null
