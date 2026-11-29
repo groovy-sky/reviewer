@@ -20,7 +20,7 @@ func TestLayaClassifyUsesFixedStatesAndStableInput(t *testing.T) {
 	script := `#!/bin/sh
 printf '%s\n' "$@" >> "$LAYA_TEST_ARGUMENTS"
 case "$2" in
-  *Networking*) printf 'Networking & Connectivity\n' ;;
+  *Networking*) printf 'Networking\n' ;;
   *) printf 'Preview\n' ;;
 esac
 `
@@ -41,7 +41,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.State != StatePreview || result.Area != AreaNetworkingAndConnectivity ||
+	if result.State != StatePreview || result.Area != AreaNetworking ||
 		result.InputSHA256 != InputHash(Input(entry)) {
 		t.Fatalf("result = %+v", result)
 	}
@@ -61,21 +61,21 @@ esac
 			t.Fatalf("choices do not contain %q: %s", state, choicesJSON)
 		}
 	}
-	for _, area := range []string{
-		AreaDataAndDatabases, AreaAIAndAgents, AreaNetworkingAndConnectivity,
-		AreaServerless, AreaSecurityAndIdentity, AreaIntegrationAndAPIs,
-		AreaComputeAndVirtualization, AreaStorageAndBackup,
-		AreaManagementAndResiliency, AreaContainersAndKubernetes,
-		AreaSovereigntyAndCompliance, AreaMarketplaceAndCommercial,
-		AreaBusinessApplications, AreaWebAndAppPlatform, AreaHybridAndMulticloud,
-		AreaAIInfrastructureAndCompute, AreaAIAgentEngineering,
-		AreaSovereigntyAndCloudStrategy, AreaCorporateAndPeople,
-		AreaDeveloperToolsAndData, AreaOther,
-	} {
-		var areas map[string]string
-		if err := json.Unmarshal([]byte(areaChoicesJSON), &areas); err != nil {
-			t.Fatal(err)
-		}
+	wantAreas := []string{
+		AreaAI, AreaDataAnalytics, AreaDatabases, AreaCompute, AreaNetworking,
+		AreaStorage, AreaSecurity, AreaIdentity, AreaDevOps,
+		AreaApplicationPlatforms, AreaIntegration, AreaBusinessApplications,
+		AreaCollaboration, AreaDigitalWorkspaces, AreaOperations, AreaGovernance,
+		AreaCompliance, AreaMigration, AreaHybridCloud, AreaIoT, AreaOther,
+	}
+	var areas map[string]string
+	if err := json.Unmarshal([]byte(areaChoicesJSON), &areas); err != nil {
+		t.Fatal(err)
+	}
+	if len(areas) != len(wantAreas) {
+		t.Fatalf("area choices count = %d, want %d: %s", len(areas), len(wantAreas), areaChoicesJSON)
+	}
+	for _, area := range wantAreas {
 		if _, ok := areas[area]; !ok {
 			t.Fatalf("area choices do not contain %q: %s", area, areaChoicesJSON)
 		}

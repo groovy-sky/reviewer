@@ -234,15 +234,30 @@ represented within the configured source limit. The report groups updates by
 the reviewer-classified state into `Generally Available`, `Preview`,
 `Retirement`, and `Other` sections, and removes matching lifecycle prefixes
 from link titles. State and area labels are not written back to the RSS archive.
-The area taxonomy is `Data & Databases`, `AI & Agents`,
-`Networking & Connectivity`, `Serverless`, `Security & Identity`,
-`Integration & APIs`, `Compute & Virtualization`, `Storage & Backup`,
-`Management & Resiliency`, `Containers & Kubernetes`,
-`Sovereignty & Compliance`, `Marketplace & Commercial`,
-`Business Applications`, `Web & App Platform`, `Hybrid & Multicloud`,
-`AI Infrastructure & Compute`, `AI & Agent Engineering`,
-`Sovereignty & Cloud Strategy`, `Corporate & People`,
-`Developer Tools & Data`, and `Other`.
+The area taxonomy is:
+
+- `AI`
+- `Data Analytics`
+- `Databases`
+- `Compute`
+- `Networking`
+- `Storage`
+- `Security`
+- `Identity`
+- `DevOps`
+- `Application Platforms`
+- `Integration`
+- `Business Applications`
+- `Collaboration`
+- `Digital Workspaces`
+- `Operations`
+- `Governance`
+- `Compliance`
+- `Migration`
+- `Hybrid Cloud`
+- `IoT`
+- `Other`
+
 The workflow stores state and area classifications in a temporary cache, then
 stops Laya before starting the summary model so both large models are not
 resident at the same time. The Laya model comes from the same pinned artifact

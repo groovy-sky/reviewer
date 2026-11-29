@@ -239,9 +239,9 @@ func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
 	classifier := classifierFunc(func(_ context.Context, entry classify.Entry) (classify.Result, error) {
 		inputs = append(inputs, entry)
 		if strings.Contains(entry.Title, "Preview") {
-			return classify.Result{State: StatePreview, Area: classify.AreaAIAndAgents}, nil
+			return classify.Result{State: StatePreview, Area: classify.AreaAI}, nil
 		}
-		return classify.Result{State: StateRetirement, Area: classify.AreaSecurityAndIdentity}, nil
+		return classify.Result{State: StateRetirement, Area: classify.AreaSecurity}, nil
 	})
 	var progress strings.Builder
 	if err := ClassifyAnnouncements(context.Background(), announcements, classifier, &progress); err != nil {
@@ -254,9 +254,9 @@ func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
 		t.Fatalf("classification inputs = %+v", inputs)
 	}
 	if announcements[0].State != StatePreview ||
-		announcements[0].Area != classify.AreaAIAndAgents ||
+		announcements[0].Area != classify.AreaAI ||
 		announcements[1].State != StateRetirement ||
-		announcements[1].Area != classify.AreaSecurityAndIdentity {
+		announcements[1].Area != classify.AreaSecurity {
 		t.Fatalf("classified announcements = %+v", announcements)
 	}
 	if !strings.Contains(progress.String(), "classifying 2/2") {
@@ -284,7 +284,7 @@ func TestClassificationCacheRoundTrip(t *testing.T) {
 		EntryKey:      "entry",
 		Title:         "Preview feature",
 		State:         StatePreview,
-		Area:          classify.AreaAIAndAgents,
+		Area:          classify.AreaAI,
 		URL:           "https://example.com/entry",
 		PublishedAt:   1794499202,
 		SourceSummary: "Short source summary.",
