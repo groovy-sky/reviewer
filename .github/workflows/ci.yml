@@ -18,6 +18,13 @@ jobs:
           cache: true
       - name: Test
         run: go test ./...
+      - name: Verify laya-cli module
+        working-directory: laya-cli
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          go vet ./...
+          go test -race ./...
       - name: Vet
         run: go vet ./...
       - name: Validate Compose

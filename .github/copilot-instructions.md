@@ -1,0 +1,135 @@
+# reviewer repository instructions
+
+## Maintenance requirement
+
+Keep this file synchronized with the repository. After every code, prompt,
+schema, workflow, command-line, directory-structure, or ownership change,
+check this document and update every affected section in the same change
+before the work is considered complete.
+
+## Purpose and boundaries
+
+`reviewer` owns model-backed review generation and weekly RSS report
+generation. It is also the owner of state and area classification and of the
+Laya client/runtime.
+
+`groovy-sky/rsscollector` owns feed collection, source snapshots, enrichment,
+and archive branch publication. Do not classify or write model-derived
+metadata back into rsscollector branches.
+
+## Repository structure
+
+- `cmd/reviewer/`: evidence-backed single-update review CLI.
+- `cmd/generate-weekly-rss/`: weekly RSS collector and renderer. It supports
+  a two-phase classification-output/cache and summary/render flow.
+- `cmd/test-model/`: published model smoke-test utility.
+- `internal/cli/`: reviewer CLI orchestration and command flags.
+- `internal/config/`: review model and MCP configuration.
+- `internal/update/`: input parsing, Microsoft URL validation, and identifier
+  extraction.
+- `internal/mcp/`: Streamable HTTP MCP client and schema/tool allowlisting.
+- `internal/research/`: bounded multi-server evidence gathering.
+- `internal/llm/`: llama.cpp OpenAI-compatible request handling.
+- `internal/review/`: review prompt, rendering, and manifest generation.
+- `internal/classify/`: state and 21-category area taxonomy plus the Laya
+  subprocess adapter.
+- `internal/weeklyrss/`: archive reader, Laya classification, temporary cache
+  encoding, state-specific summary prompts, title cleanup, grouping, and
+  Markdown report rendering.
+- `internal/modeltest/`: model image validation helpers.
+- `laya-cli/`: standalone nested Go module and Docker image source for the
+  llama.cpp `/v1/systemone` client. Its own `go.mod`, `Dockerfile`, README,
+  tests, and image label belong to reviewer.
+- `configs/mcp.example.json`: MCP server and tool configuration template.
+- `scripts/download-model.sh`: model download helper.
+- `Dockerfile.model`: packaged review-model image.
+- `compose.yaml`: local review-model service.
+- `.github/workflows/weekly-rss-summaries.yml`: weekly classification,
+  summarization, and publication.
+- `.github/workflows/laya-image.yml`: reviewer-owned Laya image publication as
+  `ghcr.io/<owner>/reviewer-laya`.
+- `.github/workflows/publish-models.yml`: Nemotron/LFM2.5 model images.
+- `.github/workflows/ci.yml`: both the main module and nested Laya module checks.
+
+## Weekly RSS ownership and data flow
+
+1. Clone `groovy-sky/rsscollector` and fetch all `rss/*` branches.
+2. For each branch, select current entry revisions published in the requested
+   ISO week.
+3. Read the compact revision plus matching enrichment; ignore legacy `state`,
+   `area`, and `classification.json` data in the archive.
+4. Use `laya-cli` to classify title, summary, and selected full text.
+5. Save state and area to a temporary JSON cache outside the archive.
+6. Stop the Laya server before starting Nemotron so the two large models are
+   never resident at the same time.
+7. Summarize with the prompt selected by state:
+   - `Generally Available` and `Other`: default prompt.
+   - `Preview`: preview prompt.
+   - `Retirement`: retirement prompt.
+8. Generate the introduction, group bullets in `Generally Available`,
+   `Preview`, `Retirement`, `Other` order, remove redundant lifecycle prefixes,
+   and publish `weekly/<YYYY-Www>.md` to the matching reviewer `rss/*` branch.
+
+Classification results are runtime report metadata. They must not be committed
+to rsscollector archive branches or added to reviewer reports unless a future
+format change explicitly requires it.
+
+## Classification invariants
+
+- Valid states are `Generally Available`, `Preview`, `Retirement`, and `Other`.
+- Area selection must use the taxonomy defined in `internal/classify/laya.go`.
+- Laya output is an allowlisted label; reject unsupported values explicitly.
+- Classify the same semantic fields formerly used by rsscollector: title,
+  summary, and full source content, with the stable 4,096-byte input limit.
+- A failure must stop report generation rather than manufacture a state or area.
+
+## Prompts and output
+
+Keep the summary and introduction system prompts in
+`internal/weeklyrss/generator.go`. Prompt text, state routing, title cleanup,
+and section order are behavior and require tests.
+
+Do not split every colon from an update title. Only remove a colon-delimited
+prefix when the text before the colon is a recognized lifecycle/announcement
+label; preserve normal titles such as `Ignite 2026: Building ...`.
+
+## Cross-repository contract
+
+Weekly RSS generation consumes rsscollector's one-feed branch contract:
+
+- exactly one `feeds/<feed-id>/feed.json`;
+- `weeks/<YYYY-Www>/<entry-key>/index.json`;
+- regular revision files selected by `current_revision`;
+- numeric `published_at`;
+- title, URL, summary, and optional content;
+- an optional matching enrichment artifact.
+
+If that contract changes, update `internal/weeklyrss/generator.go` and tests,
+then coordinate the corresponding rsscollector documentation and migration.
+
+## Verification
+
+Run from the reviewer root:
+
+```sh
+go mod tidy
+git diff --exit-code -- go.mod go.sum
+go vet ./...
+go test ./...
+docker compose config --quiet
+bash -n scripts/download-model.sh
+```
+
+Also verify the nested module:
+
+```sh
+cd laya-cli
+go mod tidy
+git diff --exit-code -- go.mod go.sum
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -trimpath -o laya ./cmd/laya
+```
+
+For CLI or workflow changes, validate the relevant GitHub Actions YAML. Do not
+commit generated `laya`/review binaries or downloaded model files.

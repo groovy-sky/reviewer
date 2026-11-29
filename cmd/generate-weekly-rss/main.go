@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/groovy-sky/reviewer/internal/classify"
 	"github.com/groovy-sky/reviewer/internal/weeklyrss"
 )
 
@@ -23,6 +25,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	sourceDirectory := ""
 	week := ""
 	output := ""
+	classificationInput := ""
+	classificationOutput := ""
+	layaExecutable := env("REVIEWER_LAYA_EXECUTABLE", "")
 	llmURL := env("REVIEWER_LLM_URL", "http://127.0.0.1:8080")
 	model := env("REVIEWER_LLM_MODEL", "nemotron-3-nano-4b")
 	apiKey := os.Getenv("REVIEWER_LLM_API_KEY")
@@ -33,6 +38,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&sourceDirectory, "source-directory", "", "checked-out rss/* archive branch")
 	flags.StringVar(&week, "week", "", "ISO week in YYYY-Www format")
 	flags.StringVar(&output, "output", "", "Markdown output file")
+	flags.StringVar(&classificationInput, "classification-input", "", "read precomputed state and area classifications")
+	flags.StringVar(&classificationOutput, "classification-output", "", "write state and area classifications and exit")
+	flags.StringVar(&layaExecutable, "laya", layaExecutable, "path to laya CLI for state and area classification")
 	flags.StringVar(&llmURL, "llm-url", llmURL, "llama.cpp OpenAI-compatible base URL")
 	flags.StringVar(&model, "model", model, "model alias exposed by llama.cpp")
 	flags.StringVar(&apiKey, "llm-api-key", apiKey, "Bearer token for the LLM endpoint")
@@ -50,8 +58,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || sourceDirectory == "" || week == "" || output == "" {
-		_, _ = fmt.Fprintln(stderr, "error: --source-directory, --week, and --output are required")
+	if flags.NArg() != 0 ||
+		week == "" ||
+		(output == "" && classificationOutput == "") ||
+		(classificationInput != "" && classificationOutput != "") ||
+		(classificationInput == "" && sourceDirectory == "") ||
+		(classificationInput == "" && layaExecutable == "") ||
+		(classificationOutput != "" && output != "") {
+		_, _ = fmt.Fprintln(
+			stderr,
+			"error: render requires --week and --output plus either "+
+				"--source-directory/--laya or --classification-input; "+
+				"--classification-output writes a classified cache instead",
+		)
 		flags.Usage()
 		return 2
 	}
@@ -72,10 +91,54 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	feedID, announcements, err := weeklyrss.CollectAnnouncements(sourceDirectory, week)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		return 1
+	var feedID string
+	var announcements []weeklyrss.Announcement
+	var err error
+	if classificationInput != "" {
+		cache, err := weeklyrss.LoadClassificationCache(classificationInput, week)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		feedID = cache.FeedID
+		announcements = cache.Announcements
+	} else {
+		feedID, announcements, err = weeklyrss.CollectAnnouncements(sourceDirectory, week)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		classifier, err := classify.NewLaya(layaExecutable)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
+		if err := weeklyrss.ClassifyAnnouncements(
+			context.Background(),
+			announcements,
+			classifier,
+			stderr,
+		); err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+	}
+	if classificationOutput != "" {
+		if err := os.MkdirAll(filepath.Dir(classificationOutput), 0o755); err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: create classification directory: %v\n", err)
+			return 1
+		}
+		if err := weeklyrss.SaveClassificationCache(
+			classificationOutput,
+			feedID,
+			week,
+			announcements,
+		); err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(stdout, "wrote %s\n", classificationOutput)
+		return 0
 	}
 	summarizer, err := weeklyrss.NewLLMSummarizer(weeklyrss.SummarizerOptions{
 		BaseURL:        llmURL,

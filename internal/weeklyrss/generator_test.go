@@ -1,7 +1,9 @@
 package weeklyrss
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/groovy-sky/reviewer/internal/classify"
 )
 
 func TestCollectAnnouncementsUsesMatchingEnrichmentFromSelectedWeek(t *testing.T) {
@@ -32,15 +36,15 @@ func TestCollectAnnouncementsUsesMatchingEnrichmentFromSelectedWeek(t *testing.T
 	if announcements[0].SourceText != "Complete provider content." {
 		t.Fatalf("enriched source was not selected: %q", announcements[0].SourceText)
 	}
-	if announcements[0].State != StateGenerallyAvailable {
-		t.Fatalf("unexpected state %q", announcements[0].State)
+	if announcements[0].State != "" || announcements[0].Area != "" {
+		t.Fatalf("collector archive classification was reused: %+v", announcements[0])
 	}
 	if _, err := os.Stat(filepath.Join(current, "index.json")); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestCollectAnnouncementsRejectsStaleClassificationState(t *testing.T) {
+func TestCollectAnnouncementsIgnoresArchivedClassification(t *testing.T) {
 	root := t.TempDir()
 	feed := createFeed(t, root)
 	entry := addEntry(t, feed, "stale-state", strings.Repeat("a", 64), "2026-11-18T12:00:00Z", "Content.", "")
@@ -48,11 +52,19 @@ func TestCollectAnnouncementsRejectsStaleClassificationState(t *testing.T) {
 	var index map[string]any
 	readJSONFile(t, indexPath, &index)
 	index["state_revision"] = strings.Repeat("b", 64)
+	index["state"] = StateRetirement
+	index["area"] = classify.AreaOther
+	index["area_revision"] = strings.Repeat("b", 64)
 	writeJSONFile(t, indexPath, index)
 
-	_, _, err := CollectAnnouncements(root, "2026-W47")
-	if err == nil || !strings.Contains(err.Error(), "state does not match current_revision") {
-		t.Fatalf("expected stale state error, got %v", err)
+	_, announcements, err := CollectAnnouncements(root, "2026-W47")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(announcements) != 1 ||
+		announcements[0].State != "" ||
+		announcements[0].Area != "" {
+		t.Fatalf("archived classification was reused: %+v", announcements)
 	}
 }
 
@@ -105,9 +117,9 @@ func TestCollectAnnouncementsSkipsNonnumericPublishedAt(t *testing.T) {
 
 func TestRenderReportSummarizesBeforeIntroduction(t *testing.T) {
 	announcements := []Announcement{
-		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: StateGenerallyAvailable, URL: "https://example.com/update?id=42", PublishedAt: 1, SourceText: "Supported source text."},
-		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: StatePreview, URL: "https://example.com/update?id=43", PublishedAt: 2, SourceText: "More supported source text."},
-		{EntryKey: "third", Title: "Retirement: Legacy capability", State: StateRetirement, URL: "https://example.com/update?id=44", PublishedAt: 3, SourceText: "Retirement source text."},
+		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: StateGenerallyAvailable, Area: classify.AreaOther, URL: "https://example.com/update?id=42", PublishedAt: 1, SourceText: "Supported source text."},
+		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: StatePreview, Area: classify.AreaOther, URL: "https://example.com/update?id=43", PublishedAt: 2, SourceText: "More supported source text."},
+		{EntryKey: "third", Title: "Retirement: Legacy capability", State: StateRetirement, Area: classify.AreaOther, URL: "https://example.com/update?id=44", PublishedAt: 3, SourceText: "Retirement source text."},
 	}
 	events := make([]string, 0, 4)
 	report, err := RenderReport(
@@ -216,6 +228,93 @@ func TestRenderEmptyReportDoesNotInvokeModel(t *testing.T) {
 	if report != expected {
 		t.Fatalf("unexpected report %q", report)
 	}
+}
+
+func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
+	announcements := []Announcement{
+		{EntryKey: "first", Title: "Preview feature", URL: "https://example.com/first", SourceSummary: "Preview summary.", SourceText: "Preview content."},
+		{EntryKey: "second", Title: "Retirement notice", URL: "https://example.com/second", SourceSummary: "Retirement summary.", SourceText: "Retirement content."},
+	}
+	var inputs []classify.Entry
+	classifier := classifierFunc(func(_ context.Context, entry classify.Entry) (classify.Result, error) {
+		inputs = append(inputs, entry)
+		if strings.Contains(entry.Title, "Preview") {
+			return classify.Result{State: StatePreview, Area: classify.AreaAIAndAgents}, nil
+		}
+		return classify.Result{State: StateRetirement, Area: classify.AreaSecurityAndIdentity}, nil
+	})
+	var progress strings.Builder
+	if err := ClassifyAnnouncements(context.Background(), announcements, classifier, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 2 ||
+		inputs[0].Title != announcements[0].Title ||
+		inputs[0].Summary != announcements[0].SourceSummary ||
+		inputs[0].Content != announcements[0].SourceText {
+		t.Fatalf("classification inputs = %+v", inputs)
+	}
+	if announcements[0].State != StatePreview ||
+		announcements[0].Area != classify.AreaAIAndAgents ||
+		announcements[1].State != StateRetirement ||
+		announcements[1].Area != classify.AreaSecurityAndIdentity {
+		t.Fatalf("classified announcements = %+v", announcements)
+	}
+	if !strings.Contains(progress.String(), "classifying 2/2") {
+		t.Fatalf("classification progress = %q", progress.String())
+	}
+}
+
+func TestClassifyAnnouncementsRejectsClassifierFailure(t *testing.T) {
+	announcement := Announcement{
+		Title: "Example", URL: "https://example.com/example", SourceText: "Content.",
+	}
+	classifier := classifierFunc(func(context.Context, classify.Entry) (classify.Result, error) {
+		return classify.Result{}, errors.New("model unavailable")
+	})
+	announcements := []Announcement{announcement}
+	err := ClassifyAnnouncements(context.Background(), announcements, classifier, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "model unavailable") {
+		t.Fatalf("classification error = %v", err)
+	}
+}
+
+func TestClassificationCacheRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "classifications.json")
+	announcements := []Announcement{{
+		EntryKey:      "entry",
+		Title:         "Preview feature",
+		State:         StatePreview,
+		Area:          classify.AreaAIAndAgents,
+		URL:           "https://example.com/entry",
+		PublishedAt:   1794499202,
+		SourceSummary: "Short source summary.",
+		SourceText:    "Full source text.",
+	}}
+	if err := SaveClassificationCache(
+		path,
+		"microsoft-azure-updates",
+		"2026-W47",
+		announcements,
+	); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := LoadClassificationCache(path, "2026-W47")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.FeedID != "microsoft-azure-updates" ||
+		fmt.Sprint(cache.Announcements) != fmt.Sprint(announcements) {
+		t.Fatalf("cache = %+v", cache)
+	}
+	if _, err := LoadClassificationCache(path, "2026-W48"); err == nil {
+		t.Fatal("cache for a different week was accepted")
+	}
+}
+
+type classifierFunc func(context.Context, classify.Entry) (classify.Result, error)
+
+func (function classifierFunc) Classify(ctx context.Context, entry classify.Entry) (classify.Result, error) {
+	return function(ctx, entry)
 }
 
 func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
@@ -468,8 +567,6 @@ func addEntry(t *testing.T, feed, key, revision, published, content, enriched st
 	writeJSONFile(t, filepath.Join(entry, "index.json"), map[string]any{
 		"entry_key":        key,
 		"current_revision": revision,
-		"state":            StateGenerallyAvailable,
-		"state_revision":   revision,
 	})
 	document := map[string]any{
 		"title":        "New Azure capability",

@@ -1,4 +1,4 @@
-.PHONY: build model build-model up down doctor test verify
+.PHONY: build build-laya model build-model up down doctor test verify
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MODEL ?= nemotron
@@ -20,6 +20,9 @@ MODEL_IMAGE ?= ghcr.io/groovy-sky/reviewer:$(MODEL_TAG)
 
 build:
 	go build -trimpath -ldflags "-X github.com/groovy-sky/reviewer/internal/cli.Version=$(VERSION)" -o bin/reviewer ./cmd/reviewer
+
+build-laya:
+	cd laya-cli && CGO_ENABLED=0 go build -trimpath -o laya ./cmd/laya
 
 model:
 	REVIEWER_MODEL=$(MODEL) ./scripts/download-model.sh
@@ -45,8 +48,10 @@ doctor: build
 
 test:
 	go test ./...
+	cd laya-cli && go test ./...
 
 verify: test
 	go vet ./...
+	cd laya-cli && go vet ./...
 	docker compose config --quiet
 	bash -n scripts/download-model.sh

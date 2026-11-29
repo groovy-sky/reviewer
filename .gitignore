@@ -5,3 +5,5 @@ models/
 .env
 .env.local
 mcp.json
+/laya-cli/laya
+/laya-cli/models/

@@ -18,13 +18,15 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/groovy-sky/reviewer/internal/classify"
 )
 
 const (
-	StateGenerallyAvailable = "Generally Available"
-	StatePreview            = "Preview"
-	StateRetirement         = "Retirement"
-	StateOther              = "Other"
+	StateGenerallyAvailable = classify.StateGenerallyAvailable
+	StatePreview            = classify.StatePreview
+	StateRetirement         = classify.StateRetirement
+	StateOther              = classify.StateOther
 
 	DefaultSummaryPrompt = `Summarize the supplied announcement in concise, neutral prose. Return only the summary.
 
@@ -163,12 +165,21 @@ func (e *InputError) Unwrap() error {
 }
 
 type Announcement struct {
-	EntryKey    string
-	Title       string
-	State       string
-	URL         string
-	PublishedAt int64
-	SourceText  string
+	EntryKey      string `json:"entry_key"`
+	Title         string `json:"title"`
+	State         string `json:"state,omitempty"`
+	Area          string `json:"area,omitempty"`
+	URL           string `json:"url"`
+	PublishedAt   int64  `json:"published_at"`
+	SourceSummary string `json:"source_summary,omitempty"`
+	SourceText    string `json:"source_text"`
+}
+
+type ClassificationCache struct {
+	SchemaVersion int            `json:"schema_version"`
+	FeedID        string         `json:"feed_id"`
+	Week          string         `json:"week"`
+	Announcements []Announcement `json:"announcements"`
 }
 
 type SummarizedAnnouncement struct {
@@ -273,17 +284,6 @@ func CollectAnnouncements(sourceDirectory, week string) (string, []Announcement,
 			return nil
 		}
 
-		state, err := requireText(index["state"], fmt.Sprintf("%s state", path))
-		if err != nil {
-			return err
-		}
-		if !validAnnouncementState(state) {
-			return &InputError{Message: fmt.Sprintf("%s contains an unsupported state %q", path, state)}
-		}
-		stateRevision, err := requireRawString(index["state_revision"])
-		if err != nil || stateRevision != revision {
-			return &InputError{Message: fmt.Sprintf("%s state does not match current_revision", path)}
-		}
 		title, err := requireText(document["title"], fmt.Sprintf("%s title", revisionPath))
 		if err != nil {
 			return err
@@ -292,30 +292,30 @@ func CollectAnnouncements(sourceDirectory, week string) (string, []Announcement,
 		if err != nil {
 			return err
 		}
+		sourceSummary, _ := rawString(document["summary"])
+		sourceSummary = strings.TrimSpace(sourceSummary)
+		sourceContent, _ := rawString(document["content"])
+		sourceContent = strings.TrimSpace(sourceContent)
 		source, err := readEnrichedText(filepath.Dir(path), revision)
 		if err != nil {
 			return err
 		}
-		if source == "" {
-			if content, ok := rawString(document["content"]); ok && strings.TrimSpace(content) != "" {
-				source = strings.TrimSpace(content)
-			}
+		if source == "" && sourceContent != "" {
+			source = sourceContent
 		}
-		if source == "" {
-			if summary, ok := rawString(document["summary"]); ok && strings.TrimSpace(summary) != "" {
-				source = strings.TrimSpace(summary)
-			}
+		if source == "" && sourceSummary != "" {
+			source = sourceSummary
 		}
 		if source == "" {
 			return &InputError{Message: fmt.Sprintf("%s has no source summary or content", revisionPath)}
 		}
 		announcements = append(announcements, Announcement{
-			EntryKey:    entryKey,
-			Title:       title,
-			State:       state,
-			URL:         announcementURL,
-			PublishedAt: publishedAt,
-			SourceText:  source,
+			EntryKey:      entryKey,
+			Title:         title,
+			URL:           announcementURL,
+			PublishedAt:   publishedAt,
+			SourceSummary: sourceSummary,
+			SourceText:    source,
 		})
 		return nil
 	})
@@ -510,6 +510,9 @@ func RenderReport(
 		if !validAnnouncementState(announcement.State) {
 			return "", fmt.Errorf("announcement %s has unsupported state %q", announcement.URL, announcement.State)
 		}
+		if !validAnnouncementArea(announcement.Area) {
+			return "", fmt.Errorf("announcement %s has unsupported area %q", announcement.URL, announcement.Area)
+		}
 		_, _ = fmt.Fprintf(progress, "summarizing %d/%d: %s\n", index+1, count, announcement.Title)
 		summary, err := summarize(announcement)
 		if err != nil {
@@ -567,6 +570,109 @@ func RenderReport(
 		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func ClassifyAnnouncements(
+	ctx context.Context,
+	announcements []Announcement,
+	classifier classify.Classifier,
+	progress io.Writer,
+) error {
+	if classifier == nil {
+		return errors.New("announcement classifier is required")
+	}
+	for index := range announcements {
+		announcement := &announcements[index]
+		_, _ = fmt.Fprintf(
+			progress,
+			"classifying %d/%d: %s\n",
+			index+1,
+			len(announcements),
+			announcement.Title,
+		)
+		result, err := classifier.Classify(ctx, classify.Entry{
+			Title:   announcement.Title,
+			Summary: announcement.SourceSummary,
+			Content: announcement.SourceText,
+		})
+		if err != nil {
+			return fmt.Errorf("classify announcement %s: %w", announcement.URL, err)
+		}
+		if !classify.ValidState(result.State) {
+			return fmt.Errorf("classify announcement %s: invalid state %q", announcement.URL, result.State)
+		}
+		if !classify.ValidArea(result.Area) {
+			return fmt.Errorf("classify announcement %s: invalid area %q", announcement.URL, result.Area)
+		}
+		announcement.State = result.State
+		announcement.Area = result.Area
+	}
+	return nil
+}
+
+func SaveClassificationCache(
+	path, feedID, week string,
+	announcements []Announcement,
+) error {
+	cache := ClassificationCache{
+		SchemaVersion: 1,
+		FeedID:        feedID,
+		Week:          week,
+		Announcements: announcements,
+	}
+	data, err := json.MarshalIndent(cache, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode classification cache: %w", err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("write classification cache: %w", err)
+	}
+	return nil
+}
+
+func LoadClassificationCache(path, week string) (ClassificationCache, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ClassificationCache{}, fmt.Errorf("read classification cache: %w", err)
+	}
+	var cache ClassificationCache
+	if err := json.Unmarshal(data, &cache); err != nil {
+		return ClassificationCache{}, fmt.Errorf("decode classification cache: %w", err)
+	}
+	if cache.SchemaVersion != 1 {
+		return ClassificationCache{}, fmt.Errorf(
+			"classification cache has unsupported schema version %d",
+			cache.SchemaVersion,
+		)
+	}
+	if strings.TrimSpace(cache.FeedID) == "" {
+		return ClassificationCache{}, errors.New("classification cache feed ID is missing")
+	}
+	if cache.Week != week {
+		return ClassificationCache{}, fmt.Errorf(
+			"classification cache is for week %q, not %q",
+			cache.Week,
+			week,
+		)
+	}
+	for _, announcement := range cache.Announcements {
+		if !validAnnouncementState(announcement.State) {
+			return ClassificationCache{}, fmt.Errorf(
+				"classification cache entry %s has invalid state %q",
+				announcement.EntryKey,
+				announcement.State,
+			)
+		}
+		if !validAnnouncementArea(announcement.Area) {
+			return ClassificationCache{}, fmt.Errorf(
+				"classification cache entry %s has invalid area %q",
+				announcement.EntryKey,
+				announcement.Area,
+			)
+		}
+	}
+	return cache, nil
 }
 
 type LLMSummarizer struct {
@@ -944,12 +1050,11 @@ func lifecycleLabel(value string) string {
 }
 
 func validAnnouncementState(value string) bool {
-	for _, state := range announcementStates {
-		if value == state {
-			return true
-		}
-	}
-	return false
+	return classify.ValidState(value)
+}
+
+func validAnnouncementArea(value string) bool {
+	return classify.ValidArea(value)
 }
 
 func markdownURL(value string) (string, error) {

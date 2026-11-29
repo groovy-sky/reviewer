@@ -29,6 +29,11 @@ GHCR by the `Publish model images` workflow. They contain one of:
 | NVIDIA Nemotron 3 Nano 4B, Q4_K_M | `ghcr.io/groovy-sky/reviewer:nemotron-3-nano-4b` |
 | LiquidAI LFM2.5 2.6B, Q8_0 | `ghcr.io/groovy-sky/reviewer:lfm25-2-6b` |
 
+State and area classification uses the separate
+[`laya-cli`](laya-cli/README.md) nested Go module and
+`ghcr.io/groovy-sky/reviewer-laya:latest`. The `Publish Laya image` workflow
+builds that runtime image whenever `laya-cli/` changes.
+
 ## Quick start
 
 ```bash
@@ -75,6 +80,12 @@ To build a model image locally, download the selected model and build it:
 ```bash
 make build-model MODEL=nemotron
 make build-model MODEL=lfm25
+```
+
+Build the state and area classifier client locally with:
+
+```bash
+make build-laya
 ```
 
 ## What the review contains
@@ -180,15 +191,30 @@ a numeric `published_at` epoch timestamp in that week. Matching provider
 enrichments take precedence over source-truncated feed text.
 
 Each selected announcement is summarized independently by the published
-Nemotron model using only its announcement content. The Go
-`generate-weekly-rss` command selects the preview, retirement, or default
-summary prompt from the announcement's archived `state`. Per-announcement
-content is not truncated. After every item is covered, a second model pass uses
-all completed titles and summaries to write a neutral introduction. The aggregate
+Nemotron model using only its announcement content. Before summarization, the
+Go `generate-weekly-rss` command runs the repository's Laya CLI over every
+selected announcement to determine state and area. It ignores any legacy
+classification fields in the RSS archive. The classified state selects the
+preview, retirement, or default summary prompt. Per-announcement content is
+not truncated. After every item is covered, a second model pass uses all
+completed titles and summaries to write a neutral introduction. The aggregate
 introduction input is compacted as needed so every selected update remains
 represented within the configured source limit. The report groups updates by
-the archived `state` into `Generally Available`, `Preview`, `Retirement`, and
-`Other` sections, and removes matching lifecycle prefixes from link titles.
+the reviewer-classified state into `Generally Available`, `Preview`,
+`Retirement`, and `Other` sections, and removes matching lifecycle prefixes
+from link titles. State and area labels are not written back to the RSS archive.
+The area taxonomy is `Data & Databases`, `AI & Agents`,
+`Networking & Connectivity`, `Serverless`, `Security & Identity`,
+`Integration & APIs`, `Compute & Virtualization`, `Storage & Backup`,
+`Management & Resiliency`, `Containers & Kubernetes`,
+`Sovereignty & Compliance`, `Marketplace & Commercial`,
+`Business Applications`, `Web & App Platform`, `Hybrid & Multicloud`,
+`AI Infrastructure & Compute`, `AI & Agent Engineering`,
+`Sovereignty & Cloud Strategy`, `Corporate & People`,
+`Developer Tools & Data`, and `Other`.
+The workflow stores state and area classifications in a temporary cache, then
+stops Laya before starting the summary model so both large models are not
+resident at the same time.
 The workflow writes one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the
 corresponding source archive branch, preserving reports from earlier weeks.
@@ -197,4 +223,5 @@ to 53 and `iso_year`. Omitted values default to the current UTC ISO week and
 year.
 
 Both automation utilities are native Go commands and can be run locally with
-`go run ./cmd/generate-weekly-rss` and `go run ./cmd/test-model`.
+`go run ./cmd/generate-weekly-rss --laya ./laya-cli/laya` and
+`go run ./cmd/test-model`.
