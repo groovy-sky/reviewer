@@ -38,6 +38,35 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start summary model pull
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source ./scripts/model-config.sh
+          load_reviewer_model_config nemotron
+          image="ghcr.io/${{ github.repository_owner }}/reviewer:${MODEL_CONFIG_TAG}"
+          pull_dir="$RUNNER_TEMP/weekly-rss-summary-pull"
+          mkdir -p "$pull_dir"
+          rm -f "$pull_dir/done" "$pull_dir/output.log"
+
+          nohup setsid bash -c '
+            docker pull "$1"
+            : > "$2"
+          ' bash "$image" "$pull_dir/done" \
+            </dev/null >"$pull_dir/output.log" 2>&1 &
+          echo "SUMMARY_MODEL_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "SUMMARY_MODEL_FILENAME=$MODEL_CONFIG_FILENAME" >> "$GITHUB_ENV"
+          echo "SUMMARY_MODEL_NAME=$MODEL_CONFIG_NAME" >> "$GITHUB_ENV"
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -84,13 +113,6 @@ jobs:
           echo "value=$week" >> "$GITHUB_OUTPUT"
           echo "Generating ISO week $week."
 
-      - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Load Laya model configuration
         shell: bash
         run: ./scripts/model-config.sh laya >> "$GITHUB_ENV"
@@ -118,8 +140,30 @@ jobs:
           trap 'docker rm --force reviewer-laya-export >/dev/null 2>&1 || true' EXIT
           docker cp "$container:/usr/local/bin/laya" "$RUNNER_TEMP/laya-bin/laya"
 
-      - name: Start Laya daemon
+      - name: Fetch RSS archive branches
+        shell: bash
+        env:
+          RSS_SOURCE: ${{ runner.temp }}/rsscollector
         run: |
+          git clone --quiet --filter=blob:none --no-checkout \
+            https://github.com/groovy-sky/rsscollector.git "$RSS_SOURCE"
+          git -C "$RSS_SOURCE" fetch --quiet --depth=1 origin \
+            '+refs/heads/rss*:refs/remotes/origin/rss*'
+
+      - name: Classify weekly RSS entries and start summary model
+        shell: bash
+        env:
+          RSS_SOURCE: ${{ runner.temp }}/rsscollector
+          WEEK: ${{ steps.week.outputs.value }}
+          LAYA_ADDR: 127.0.0.1:18080
+        run: |
+          set -euo pipefail
+
+          cleanup() {
+            docker rm --force reviewer-weekly-rss-laya >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
           docker run --detach \
             --name reviewer-weekly-rss-laya \
             --network host \
@@ -148,25 +192,6 @@ jobs:
             echo "Laya did not become ready" >&2
             exit 1
           fi
-
-      - name: Fetch RSS archive branches
-        shell: bash
-        env:
-          RSS_SOURCE: ${{ runner.temp }}/rsscollector
-        run: |
-          git clone --quiet --filter=blob:none --no-checkout \
-            https://github.com/groovy-sky/rsscollector.git "$RSS_SOURCE"
-          git -C "$RSS_SOURCE" fetch --quiet --depth=1 origin \
-            '+refs/heads/rss*:refs/remotes/origin/rss*'
-
-      - name: Classify weekly RSS entries
-        shell: bash
-        env:
-          RSS_SOURCE: ${{ runner.temp }}/rsscollector
-          WEEK: ${{ steps.week.outputs.value }}
-          LAYA_ADDR: 127.0.0.1:18080
-        run: |
-          set -euo pipefail
 
           classification_root="$RUNNER_TEMP/weekly-rss-classifications"
           failures="$RUNNER_TEMP/weekly-rss-failures.log"
@@ -214,23 +239,17 @@ jobs:
             fi
           done
 
-      - name: Stop Laya daemon
-        run: docker rm --force reviewer-weekly-rss-laya >/dev/null 2>&1 || true
+          docker rm --force reviewer-weekly-rss-laya >/dev/null 2>&1 || true
+          while [[ ! -f "$RUNNER_TEMP/weekly-rss-summary-pull/done" ]]; do
+            sleep 1
+          done
 
-      - name: Start summary model
-        shell: bash
-        run: |
-          ./scripts/model-config.sh nemotron >> "$GITHUB_ENV"
-          source ./scripts/model-config.sh
-          load_reviewer_model_config nemotron
-          model_image="ghcr.io/groovy-sky/reviewer:${MODEL_CONFIG_TAG}"
-          docker pull "$model_image"
           docker run --detach \
             --name reviewer-weekly-rss-model \
             --publish 127.0.0.1:8080:8080 \
-            "$model_image" \
-            --model "/models/${MODEL_CONFIG_FILENAME}" \
-            --alias "$MODEL_CONFIG_NAME" \
+            "$SUMMARY_MODEL_IMAGE" \
+            --model "/models/${SUMMARY_MODEL_FILENAME}" \
+            --alias "$SUMMARY_MODEL_NAME" \
             --host 0.0.0.0 \
             --port 8080 \
             --ctx-size 16384

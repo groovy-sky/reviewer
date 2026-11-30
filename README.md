@@ -287,9 +287,11 @@ back to the rsscollector source archive. The area taxonomy is:
 - `IoT`
 - `Other`
 
-The workflow stores state and area classifications in a temporary cache, then
-stops Laya before starting the summary model so both large models are not
-resident at the same time. The Laya model comes from the same pinned artifact
+The workflow stores state and area classifications in a temporary cache. It
+starts pulling the published Nemotron image immediately after GHCR login, so
+the download overlaps the remaining setup and Laya classification. Laya is
+stopped before Nemotron starts, keeping both large models from being resident
+at the same time. The Laya model comes from the same pinned artifact
 configuration and is checksum-checked before use.
 The workflow writes the URL-keyed update documents and one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the

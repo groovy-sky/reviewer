@@ -63,8 +63,10 @@ metadata back into rsscollector branches.
    `area`, and `classification.json` data in the archive.
 4. Use `laya-cli` to classify title, summary, and selected full text.
 5. Save state and area to a temporary JSON cache outside the archive.
-6. Stop the Laya server before starting Nemotron so the two large models are
-   never resident at the same time.
+6. Start pulling the Nemotron image immediately after GHCR login so download
+   overlaps the remaining setup and Laya classification, then stop the Laya
+   server before starting Nemotron so the two large models are never resident
+   at the same time.
 7. Summarize with the prompt selected by state:
    - `Generally Available`, `Tutorial`, and `Other`: default prompt.
    - `Preview`: preview prompt.
