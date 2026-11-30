@@ -115,23 +115,40 @@ func TestCollectAnnouncementsSkipsNonnumericPublishedAt(t *testing.T) {
 	}
 }
 
-func TestRenderReportSummarizesBeforeIntroduction(t *testing.T) {
+func TestPersistedUpdatesDriveWeeklyReport(t *testing.T) {
 	announcements := []Announcement{
-		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: StateGenerallyAvailable, Area: classify.AreaOther, URL: "https://example.com/update?id=42", PublishedAt: 1, SourceText: "Supported source text."},
-		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: StatePreview, Area: classify.AreaOther, URL: "https://example.com/update?id=43", PublishedAt: 2, SourceText: "More supported source text."},
-		{EntryKey: "third", Title: "Retirement: Legacy capability", State: StateRetirement, Area: classify.AreaOther, URL: "https://example.com/update?id=44", PublishedAt: 3, SourceText: "Retirement source text."},
+		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: StateGenerallyAvailable, Area: classify.AreaOther, URL: "https://example.com/update?id=42", PublishedAt: time.Date(2026, time.November, 16, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Supported source text."},
+		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: StatePreview, Area: classify.AreaOther, URL: "https://example.com/update?id=43", PublishedAt: time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "More supported source text."},
+		{EntryKey: "third", Title: "Retirement: Legacy capability", State: StateRetirement, Area: classify.AreaOther, URL: "https://example.com/update?id=44", PublishedAt: time.Date(2026, time.November, 18, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Retirement source text."},
+		{EntryKey: "fourth", Title: "Tutorial: Deploy a resilient service", State: StateTutorial, Area: classify.AreaNetworking, URL: "https://example.com/tutorial?id=45", PublishedAt: time.Date(2026, time.November, 19, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Tutorial source text."},
 	}
-	events := make([]string, 0, 4)
-	report, err := RenderReport(
-		"microsoft-azure-updates",
+	contentDirectory := filepath.Join(t.TempDir(), "content")
+	events := make([]string, 0, 5)
+	if err := PersistUpdateDocuments(
+		contentDirectory,
 		"2026-W47",
+		"rss/microsoft-azure-updates",
 		announcements,
 		func(value Announcement) (string, error) {
 			events = append(events, "summary:"+value.EntryKey)
 			return "Summary for " + value.EntryKey + ".", nil
 		},
-		func(feedName, week string, updates []SummarizedAnnouncement) (string, error) {
-			events = append(events, "introduction:"+updates[0].Announcement.EntryKey+","+updates[1].Announcement.EntryKey+","+updates[2].Announcement.EntryKey)
+		io.Discard,
+	); err != nil {
+		t.Fatal(err)
+	}
+	report, err := RenderReportFromUpdates(
+		"microsoft-azure-updates",
+		"2026-W47",
+		contentDirectory,
+		"rss/microsoft-azure-updates",
+		func(feedName, week string, updates []UpdateDocument) (string, error) {
+			events = append(events, "introduction:"+strings.Join([]string{
+				updates[0].SourceURL,
+				updates[1].SourceURL,
+				updates[2].SourceURL,
+				updates[3].SourceURL,
+			}, ","))
 			if feedName != "Microsoft Azure Updates" || week != "2026-W47" {
 				t.Fatalf("unexpected introduction arguments %q %q", feedName, week)
 			}
@@ -142,11 +159,17 @@ func TestRenderReportSummarizesBeforeIntroduction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEvents := []string{"summary:entry", "summary:second", "summary:third", "introduction:entry,second,third"}
+	wantEvents := []string{
+		"summary:entry",
+		"summary:second",
+		"summary:third",
+		"summary:fourth",
+		"introduction:https://example.com/update?id=42,https://example.com/update?id=43,https://example.com/update?id=44,https://example.com/tutorial?id=45",
+	}
 	if fmt.Sprint(events) != fmt.Sprint(wantEvents) {
 		t.Fatalf("unexpected order %v", events)
 	}
-	const expected = `This week featured 3 updates from Microsoft Azure Updates.
+	const expected = `This week featured 4 updates from Microsoft Azure Updates.
 
 AI and infrastructure feature prominently in this week's updates.
 
@@ -161,6 +184,10 @@ Preview:
 Retirement:
 
 * [Legacy capability](https://example.com/update?id=44). Summary for third.
+
+Tutorial:
+
+* [Tutorial: Deploy a resilient service](https://example.com/tutorial?id=45). Summary for fourth.
 `
 	if report != expected {
 		t.Fatalf("unexpected report:\n--- got ---\n%s--- want ---\n%s", report, expected)
@@ -207,15 +234,12 @@ func TestCleanAnnouncementTitle(t *testing.T) {
 }
 
 func TestRenderEmptyReportDoesNotInvokeModel(t *testing.T) {
-	report, err := RenderReport(
+	report, err := RenderReportFromUpdates(
 		"microsoft-azure-updates",
 		"2026-W47",
-		nil,
-		func(Announcement) (string, error) {
-			t.Fatal("summary should not be requested")
-			return "", nil
-		},
-		func(string, string, []SummarizedAnnouncement) (string, error) {
+		t.TempDir(),
+		"rss/microsoft-azure-updates",
+		func(string, string, []UpdateDocument) (string, error) {
 			t.Fatal("introduction should not be requested")
 			return "", nil
 		},
@@ -227,6 +251,39 @@ func TestRenderEmptyReportDoesNotInvokeModel(t *testing.T) {
 	const expected = "No updates were published for Microsoft Azure Updates during ISO week 2026-W47.\n"
 	if report != expected {
 		t.Fatalf("unexpected report %q", report)
+	}
+}
+
+func TestRenderReportKeepsInMemoryPipeline(t *testing.T) {
+	announcement := Announcement{
+		Title:       "[Launched] Generally Available: A capability",
+		State:       StateGenerallyAvailable,
+		Area:        classify.AreaCompute,
+		URL:         "https://example.com/capability",
+		PublishedAt: 1,
+		SourceText:  "Source text.",
+	}
+	report, err := RenderReport(
+		"microsoft-azure-updates",
+		"2026-W47",
+		[]Announcement{announcement},
+		func(Announcement) (string, error) { return "A concise summary.", nil },
+		func(string, string, []SummarizedAnnouncement) (string, error) {
+			return "A concise weekly introduction.", nil
+		},
+		io.Discard,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"This week featured 1 update from Microsoft Azure Updates.",
+		"Generally Available:",
+		"[A capability](https://example.com/capability). A concise summary.",
+	} {
+		if !strings.Contains(report, expected) {
+			t.Fatalf("report does not contain %q:\n%s", expected, report)
+		}
 	}
 }
 
@@ -373,6 +430,7 @@ func TestSummaryPromptForState(t *testing.T) {
 		StateGenerallyAvailable: DefaultSummaryPrompt,
 		StatePreview:            PreviewSummaryPrompt,
 		StateRetirement:         RetirementSummaryPrompt,
+		StateTutorial:           DefaultSummaryPrompt,
 		StateOther:              DefaultSummaryPrompt,
 		"":                      DefaultSummaryPrompt,
 	}
@@ -404,7 +462,13 @@ func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, state := range []string{StateGenerallyAvailable, StatePreview, StateRetirement, StateOther} {
+	for _, state := range []string{
+		StateGenerallyAvailable,
+		StatePreview,
+		StateRetirement,
+		StateTutorial,
+		StateOther,
+	} {
 		_, err := summarizer.Summarize(Announcement{
 			State: state, SourceText: "Supported source text.",
 		})
@@ -416,6 +480,7 @@ func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
 		DefaultSummaryPrompt,
 		PreviewSummaryPrompt,
 		RetirementSummaryPrompt,
+		DefaultSummaryPrompt,
 		DefaultSummaryPrompt,
 	}
 	if fmt.Sprint(prompts) != fmt.Sprint(expected) {
@@ -442,17 +507,17 @@ func TestSummarizerSendsCompletedUpdatesToIntroduction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updates := []SummarizedAnnouncement{
+	updates := []UpdateDocument{
 		{
-			Announcement: Announcement{Title: "Azure AI capability", URL: "https://example.com/first"},
-			Summary:      "A new AI capability.",
+			Title: "Azure AI capability", SourceURL: "https://example.com/first",
+			Summary: "A new AI capability.",
 		},
 		{
-			Announcement: Announcement{Title: "Retirement notice", URL: "https://example.com/second"},
-			Summary:      "An affected service will retire.",
+			Title: "Retirement notice", SourceURL: "https://example.com/second",
+			Summary: "An affected service will retire.",
 		},
 	}
-	introduction, err := summarizer.Introduce("Microsoft Azure Updates", "2026-W47", updates)
+	introduction, err := summarizer.IntroduceUpdates("Microsoft Azure Updates", "2026-W47", updates)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,17 +542,15 @@ func TestSummarizerSendsCompletedUpdatesToIntroduction(t *testing.T) {
 }
 
 func TestIntroductionSourceIsBoundedAndRepresentsEveryUpdate(t *testing.T) {
-	updates := make([]SummarizedAnnouncement, 5)
+	updates := make([]UpdateDocument, 5)
 	for index := range updates {
-		updates[index] = SummarizedAnnouncement{
-			Announcement: Announcement{
-				EntryKey: fmt.Sprint(index), Title: fmt.Sprintf("Update title %d", index),
-				URL: fmt.Sprintf("https://example.com/%d", index), PublishedAt: int64(index),
-			},
-			Summary: strings.Repeat(fmt.Sprintf("Long summary %d ", index), 20),
+		updates[index] = UpdateDocument{
+			Title:     fmt.Sprintf("Update title %d", index),
+			SourceURL: fmt.Sprintf("https://example.com/%d", index),
+			Summary:   strings.Repeat(fmt.Sprintf("Long summary %d ", index), 20),
 		}
 	}
-	source, err := IntroductionSource("Microsoft Azure Updates", "2026-W47", updates, 220)
+	source, err := IntroductionSourceFromUpdates("Microsoft Azure Updates", "2026-W47", updates, 220)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,14 +574,14 @@ func TestIntroductionSourceIsBoundedAndRepresentsEveryUpdate(t *testing.T) {
 }
 
 func TestIntroductionSourcePreservesSummariesAfterLongTitles(t *testing.T) {
-	updates := make([]SummarizedAnnouncement, 180)
+	updates := make([]UpdateDocument, 180)
 	for index := range updates {
-		updates[index] = SummarizedAnnouncement{
-			Announcement: Announcement{Title: fmt.Sprintf("Long title %03d %s", index, strings.Repeat("x", 100))},
-			Summary:      fmt.Sprintf("Summary for update %d includes a retirement caveat.", index),
+		updates[index] = UpdateDocument{
+			Title:   fmt.Sprintf("Long title %03d %s", index, strings.Repeat("x", 100)),
+			Summary: fmt.Sprintf("Summary for update %d includes a retirement caveat.", index),
 		}
 	}
-	source, err := IntroductionSource("Microsoft Azure Updates", "2026-W47", updates, 16_000)
+	source, err := IntroductionSourceFromUpdates("Microsoft Azure Updates", "2026-W47", updates, 16_000)
 	if err != nil {
 		t.Fatal(err)
 	}

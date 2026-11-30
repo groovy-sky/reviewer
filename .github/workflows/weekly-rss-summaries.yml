@@ -248,7 +248,7 @@ jobs:
             exit 1
           fi
 
-      - name: Generate and publish weekly reports
+      - name: Generate and publish weekly updates
         shell: bash
         env:
           RSS_SOURCE: ${{ runner.temp }}/rsscollector
@@ -259,9 +259,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           classification_root="$RUNNER_TEMP/weekly-rss-classifications"
-          report_root="$RUNNER_TEMP/weekly-rss-reports"
           failures="$RUNNER_TEMP/weekly-rss-failures.log"
-          mkdir -p "$report_root"
           generator="$RUNNER_TEMP/generate-weekly-rss"
 
           mapfile -t source_refs < <(
@@ -279,18 +277,10 @@ jobs:
             safe_branch="${branch//\//-}"
             classifications="$classification_root/$safe_branch.json"
             publish_worktree="$RUNNER_TEMP/publish-$safe_branch"
-            report="$report_root/$safe_branch/$WEEK.md"
 
             echo "Summarizing $branch."
             if [[ ! -f "$classifications" ]]; then
               echo "Skipping $branch because classification did not complete." >&2
-              continue
-            fi
-            if ! "$generator" \
-                --week "$WEEK" \
-                --classification-input "$classifications" \
-                --output "$report"; then
-              printf 'summary\t%s\tgenerator failed\n' "$branch" >> "$failures"
               continue
             fi
             if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
@@ -308,20 +298,28 @@ jobs:
               fi
             fi
 
-            if ! mkdir -p "$publish_worktree/weekly" ||
-              ! cp "$report" "$publish_worktree/weekly/$WEEK.md" ||
-              ! git -C "$publish_worktree" add "weekly/$WEEK.md"; then
-              printf 'publish\t%s\tcould not stage report\n' "$branch" >> "$failures"
+            if ! "$generator" \
+                --week "$WEEK" \
+                --classification-input "$classifications" \
+                --content-directory "$publish_worktree/content" \
+                --branch "$branch" \
+                --output "$publish_worktree/weekly/$WEEK.md"; then
+              printf 'summary\t%s\tgenerator failed\n' "$branch" >> "$failures"
+            elif ! git -C "$publish_worktree" add \
+                "weekly/$WEEK.md" ||
+              { [[ -d "$publish_worktree/content/updates" ]] &&
+                ! git -C "$publish_worktree" add --all -- "content/updates"; }; then
+              printf 'publish\t%s\tcould not stage generated content\n' "$branch" >> "$failures"
             elif ! git -C "$publish_worktree" diff --cached --quiet; then
               if ! git -C "$publish_worktree" commit --quiet \
-                  -m "Add $WEEK RSS summary for $branch" \
+                  -m "Add $WEEK RSS updates for $branch" \
                   -m "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>" ||
                 ! git -C "$publish_worktree" push origin \
                   "$branch:refs/heads/$branch"; then
                 printf 'publish\t%s\tcommit or push failed\n' "$branch" >> "$failures"
               fi
             else
-              echo "No report changes for $branch."
+              echo "No generated content changes for $branch."
             fi
             if ! git worktree remove --force "$publish_worktree"; then
               printf 'publish\t%s\tcould not remove publish worktree\n' "$branch" >> "$failures"

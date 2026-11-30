@@ -55,7 +55,7 @@ esac
 		t.Fatalf("arguments = %q", args)
 	}
 	for _, state := range []string{
-		StateGenerallyAvailable, StatePreview, StateRetirement, StateOther,
+		StateGenerallyAvailable, StatePreview, StateRetirement, StateTutorial, StateOther,
 	} {
 		if !strings.Contains(choicesJSON, state) {
 			t.Fatalf("choices do not contain %q: %s", state, choicesJSON)

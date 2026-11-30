@@ -225,16 +225,45 @@ Each selected announcement is summarized independently by the published
 Nemotron model using only its announcement content. Before summarization, the
 Go `generate-weekly-rss` command runs the repository's Laya CLI over every
 selected announcement to determine state and area. It ignores any legacy
-classification fields in the RSS archive. The classified state selects the
-preview, retirement, or default summary prompt. Per-announcement content is
-not truncated. After every item is covered, a second model pass uses all
+classification fields in the RSS archive. The classified state is one of
+`Generally Available`, `Preview`, `Retirement`, `Tutorial`, or `Other`, and
+selects the preview, retirement, or default summary prompt. Per-announcement
+content is not truncated.
+
+The normalized source URL is the update identity. Repeated URLs are
+deduplicated before model calls, and each unique update is stored as
+`content/updates/<source-url-sha256>.md`. A document is ready for Hugo and uses
+this front matter:
+
+```yaml
+---
+title: Regional deployment
+date: "2026-11-30T12:00:00Z"
+status: ga
+tags:
+  - Networking
+  - rss/microsoft-azure-updates
+summary: Deploy closer to customers to reduce latency.
+source_url: https://example.com/regional-deployment
+---
+```
+
+`status` is `ga`, `preview`, `retirement`, `tutorial`, or `other`. The first tag
+is the classified area and the second is the source branch. The filename is
+the full lowercase SHA-256 of the normalized `source_url`; fragments are not
+part of the identity, while the path and query string are preserved. The same
+URL therefore has the same filename on every run and can be merged without
+title-based naming conflicts.
+
+After the update documents are written, the generator reloads and validates
+those files before creating the weekly report. A second model pass uses all
 completed titles and summaries to write a neutral introduction. The aggregate
 introduction input is compacted as needed so every selected update remains
-represented within the configured source limit. The report groups updates by
-the reviewer-classified state into `Generally Available`, `Preview`,
-`Retirement`, and `Other` sections, and removes matching lifecycle prefixes
-from link titles. State and area labels are not written back to the RSS archive.
-The area taxonomy is:
+represented within the configured source limit. The report groups updates into
+`Generally Available`, `Preview`, `Retirement`, `Tutorial`, and `Other`
+sections, and removes matching lifecycle prefixes from link titles. State and
+area labels are written only to reviewer-owned generated update content, never
+back to the rsscollector source archive. The area taxonomy is:
 
 - `AI`
 - `Data Analytics`
@@ -262,9 +291,10 @@ The workflow stores state and area classifications in a temporary cache, then
 stops Laya before starting the summary model so both large models are not
 resident at the same time. The Laya model comes from the same pinned artifact
 configuration and is checksum-checked before use.
-The workflow writes one
+The workflow writes the URL-keyed update documents and one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the
-corresponding source archive branch, preserving reports from earlier weeks.
+corresponding source archive branch. Existing updates and reports from other
+weeks are preserved; rerunning a week synchronizes that week's update set.
 An individual branch failure no longer prevents the remaining branches from
 being classified, summarized, and published. The workflow records branch
 errors and marks the job failed only after all independent feeds have been
@@ -272,6 +302,22 @@ processed. The workflow can also be started manually with an optional
 `week_number` from 1 to 53 and `iso_year`; omitted values default to the
 current UTC ISO week and year for manual runs.
 
-Both automation utilities are native Go commands and can be run locally with
-`go run ./cmd/generate-weekly-rss --laya ./laya-cli/laya` and
-`go run ./cmd/test-model`.
+Both automation utilities are native Go commands and can be run locally. For a
+complete two-phase weekly run:
+
+```bash
+go run ./cmd/generate-weekly-rss \
+  --source-directory /path/to/checked-out/rss-branch \
+  --week 2026-W47 \
+  --laya ./laya-cli/laya \
+  --classification-output ./tmp/classifications.json
+
+go run ./cmd/generate-weekly-rss \
+  --week 2026-W47 \
+  --classification-input ./tmp/classifications.json \
+  --content-directory ./content \
+  --branch rss/microsoft-azure-updates \
+  --output ./weekly/2026-W47.md
+
+go run ./cmd/test-model
+```

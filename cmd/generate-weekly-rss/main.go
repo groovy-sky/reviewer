@@ -25,6 +25,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	sourceDirectory := ""
 	week := ""
 	output := ""
+	contentDirectory := ""
+	branch := ""
 	classificationInput := ""
 	classificationOutput := ""
 	layaExecutable := env("REVIEWER_LAYA_EXECUTABLE", "")
@@ -38,6 +40,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&sourceDirectory, "source-directory", "", "checked-out rss/* archive branch")
 	flags.StringVar(&week, "week", "", "ISO week in YYYY-Www format")
 	flags.StringVar(&output, "output", "", "Markdown output file")
+	flags.StringVar(&contentDirectory, "content-directory", "", "Hugo content root containing updates/")
+	flags.StringVar(&branch, "branch", "", "source branch recorded in update tags")
 	flags.StringVar(&classificationInput, "classification-input", "", "read precomputed state and area classifications")
 	flags.StringVar(&classificationOutput, "classification-output", "", "write state and area classifications and exit")
 	flags.StringVar(&layaExecutable, "laya", layaExecutable, "path to laya CLI for state and area classification")
@@ -61,13 +65,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if flags.NArg() != 0 ||
 		week == "" ||
 		(output == "" && classificationOutput == "") ||
+		(classificationOutput == "" && contentDirectory == "") ||
 		(classificationInput != "" && classificationOutput != "") ||
 		(classificationInput == "" && sourceDirectory == "") ||
 		(classificationInput == "" && layaExecutable == "") ||
 		(classificationOutput != "" && output != "") {
 		_, _ = fmt.Fprintln(
 			stderr,
-			"error: render requires --week and --output plus either "+
+			"error: render requires --week, --output, --content-directory plus either "+
 				"--source-directory/--laya or --classification-input; "+
 				"--classification-output writes a classified cache instead",
 		)
@@ -153,12 +158,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	report, err := weeklyrss.RenderReport(
-		feedID,
+	if branch == "" {
+		branch = "rss/" + feedID
+	}
+	if err := weeklyrss.PersistUpdateDocuments(
+		contentDirectory,
 		week,
+		branch,
 		announcements,
 		summarizer.Summarize,
-		summarizer.Introduce,
+		stderr,
+	); err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	report, err := weeklyrss.RenderReportFromUpdates(
+		feedID,
+		week,
+		contentDirectory,
+		branch,
+		summarizer.IntroduceUpdates,
 		stderr,
 	)
 	if err != nil {

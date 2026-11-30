@@ -34,8 +34,8 @@ metadata back into rsscollector branches.
 - `internal/classify/`: state and 21-category area taxonomy plus the Laya
   subprocess adapter.
 - `internal/weeklyrss/`: archive reader, Laya classification, temporary cache
-  encoding, state-specific summary prompts, title cleanup, grouping, and
-  Markdown report rendering.
+  encoding, state-specific summary prompts, URL-keyed Hugo update persistence,
+  title cleanup, grouping, and Markdown report rendering.
 - `internal/modeltest/`: model image validation helpers.
 - `laya-cli/`: standalone nested Go module and Docker image source for the
   llama.cpp `/v1/systemone` client. Its own `go.mod`, `Dockerfile`, README,
@@ -66,16 +66,22 @@ metadata back into rsscollector branches.
 6. Stop the Laya server before starting Nemotron so the two large models are
    never resident at the same time.
 7. Summarize with the prompt selected by state:
-   - `Generally Available` and `Other`: default prompt.
+   - `Generally Available`, `Tutorial`, and `Other`: default prompt.
    - `Preview`: preview prompt.
    - `Retirement`: retirement prompt.
-8. Generate the introduction, group bullets in `Generally Available`,
-   `Preview`, `Retirement`, `Other` order, remove redundant lifecycle prefixes,
-   and publish `weekly/<YYYY-Www>.md` to the matching reviewer `rss/*` branch.
+8. Deduplicate normalized source URLs and persist one Hugo update document per
+   URL as `content/updates/<source-url-sha256>.md`. Front matter records the
+   publication date, summary, normalized status, classified area, source branch,
+   and source URL.
+9. Reload and validate the persisted update documents, then generate the
+   introduction and group bullets in `Generally Available`, `Preview`,
+   `Retirement`, `Tutorial`, `Other` order. Remove redundant lifecycle prefixes.
+10. Publish the update documents and `weekly/<YYYY-Www>.md` together to the
+    matching reviewer `rss/*` branch.
 
-Classification results are runtime report metadata. They must not be committed
-to rsscollector archive branches or added to reviewer reports unless a future
-format change explicitly requires it.
+Model-derived classification belongs in reviewer-generated content, where the
+`status` and tag fields are part of the public update schema. It must never be
+committed to rsscollector archive branches.
 
 Scheduled publication runs Monday after rsscollector has completed the Sunday
 archive window and targets the preceding completed ISO week. Manual runs
@@ -85,7 +91,8 @@ handled.
 
 ## Classification invariants
 
-- Valid states are `Generally Available`, `Preview`, `Retirement`, and `Other`.
+- Valid states are `Generally Available`, `Preview`, `Retirement`, `Tutorial`,
+  and `Other`.
 - Area selection must use the taxonomy defined in `internal/classify/laya.go`.
 - Laya output is an allowlisted label; reject unsupported values explicitly.
 - Classify the same semantic fields formerly used by rsscollector: title,
@@ -96,7 +103,8 @@ handled.
 
 Keep the summary and introduction system prompts in
 `internal/weeklyrss/generator.go`. Prompt text, state routing, title cleanup,
-and section order are behavior and require tests.
+Hugo front matter, URL hashing, and section order are behavior and require
+tests.
 
 Do not split every colon from an update title. Only remove a colon-delimited
 prefix when the text before the colon is a recognized lifecycle/announcement

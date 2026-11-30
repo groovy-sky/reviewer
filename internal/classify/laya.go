@@ -22,6 +22,7 @@ const (
 	StateGenerallyAvailable = "Generally Available"
 	StatePreview            = "Preview"
 	StateRetirement         = "Retirement"
+	StateTutorial           = "Tutorial"
 	StateOther              = "Other"
 )
 
@@ -53,6 +54,7 @@ var choices = map[string]string{
 	StateGenerallyAvailable: "The update says a service or feature is generally available, launched, or ready for production use.",
 	StatePreview:            "The update says a service or feature is in public, private, limited, or beta preview.",
 	StateRetirement:         "The update announces retirement, end of support, deprecation, removal, or shutdown.",
+	StateTutorial:           "The update is a how-to guide, walkthrough, tutorial, or instructional article.",
 	StateOther:              "The update is an announcement, editorial article, or other item that is not a lifecycle status.",
 }
 
@@ -207,7 +209,7 @@ func InputHash(input string) string {
 
 func ValidState(state string) bool {
 	switch state {
-	case StateGenerallyAvailable, StatePreview, StateRetirement, StateOther:
+	case StateGenerallyAvailable, StatePreview, StateRetirement, StateTutorial, StateOther:
 		return true
 	default:
 		return false

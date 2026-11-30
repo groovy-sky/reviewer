@@ -121,8 +121,8 @@ The daemon's context per slot is its `-c` value divided by `--parallel`; its
 physical batch (`-ub`) must also fit the complete request.
 
 `generate-weekly-rss --laya /path/to/laya` uses this executable to assign the
-fixed states `Generally Available`, `Preview`, `Retirement`, or `Other` and to
-select an area from the reviewer's product taxonomy. The weekly summary
+fixed states `Generally Available`, `Preview`, `Retirement`, `Tutorial`, or
+`Other` and to select an area from the reviewer's product taxonomy. The weekly summary
 workflow starts one warm daemon and reuses it for all selected entries, so the
 Q8 model is loaded only once per job.
 
