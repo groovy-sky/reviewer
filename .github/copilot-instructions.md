@@ -64,9 +64,10 @@ metadata back into rsscollector branches.
 4. Use `laya-cli` to classify title, summary, and selected full text.
 5. Save state and area to a temporary JSON cache outside the archive.
 6. Start pulling the Nemotron image immediately after GHCR login so download
-   overlaps the remaining setup and Laya classification, then stop the Laya
-   server before starting Nemotron so the two large models are never resident
-   at the same time.
+   overlaps the remaining setup and Laya classification. Require an explicit
+   successful status and local image inspection before stopping Laya and
+   starting Nemotron so pull failures cannot be mistaken for completion and
+   the two large models are never resident at the same time.
 7. Summarize with the prompt selected by state:
    - `Generally Available`, `Tutorial`, and `Other`: default prompt.
    - `Preview`: preview prompt.
@@ -79,7 +80,8 @@ metadata back into rsscollector branches.
    introduction and group bullets in `Generally Available`, `Preview`,
    `Retirement`, `Tutorial`, `Other` order. Remove redundant lifecycle prefixes.
 10. Publish the update documents and `weekly/<YYYY-Www>.md` together to the
-    matching reviewer `rss/*` branch.
+    matching reviewer `rss/*` branch. Stage `content/updates` explicitly even
+    for an empty week so stale-file deletions are committed.
 
 Model-derived classification belongs in reviewer-generated content, where the
 `status` and tag fields are part of the public update schema. It must never be

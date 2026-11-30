@@ -56,12 +56,15 @@ jobs:
           image="ghcr.io/${{ github.repository_owner }}/reviewer:${MODEL_CONFIG_TAG}"
           pull_dir="$RUNNER_TEMP/weekly-rss-summary-pull"
           mkdir -p "$pull_dir"
-          rm -f "$pull_dir/done" "$pull_dir/output.log"
+          rm -f "$pull_dir/status" "$pull_dir/status.tmp" "$pull_dir/output.log"
 
           nohup setsid bash -c '
-            docker pull "$1"
-            : > "$2"
-          ' bash "$image" "$pull_dir/done" \
+            status=0
+            docker pull "$1" || status=$?
+            printf "%s\n" "$status" > "$2.tmp"
+            mv "$2.tmp" "$2"
+            exit "$status"
+          ' bash "$image" "$pull_dir/status" \
             </dev/null >"$pull_dir/output.log" 2>&1 &
           echo "SUMMARY_MODEL_IMAGE=$image" >> "$GITHUB_ENV"
           echo "SUMMARY_MODEL_FILENAME=$MODEL_CONFIG_FILENAME" >> "$GITHUB_ENV"
@@ -240,9 +243,31 @@ jobs:
           done
 
           docker rm --force reviewer-weekly-rss-laya >/dev/null 2>&1 || true
-          while [[ ! -f "$RUNNER_TEMP/weekly-rss-summary-pull/done" ]]; do
+          pull_dir="$RUNNER_TEMP/weekly-rss-summary-pull"
+          ready=false
+          for attempt in $(seq 1 1800); do
+            if [[ -s "$pull_dir/status" ]]; then
+              ready=true
+              break
+            fi
             sleep 1
           done
+          if [[ "$ready" != true ]]; then
+            cat "$pull_dir/output.log" >&2 || true
+            echo "Summary model pull did not complete within 30 minutes." >&2
+            exit 1
+          fi
+          read -r pull_status < "$pull_dir/status"
+          if [[ "$pull_status" != 0 ]]; then
+            cat "$pull_dir/output.log" >&2 || true
+            echo "Summary model pull failed with exit code $pull_status." >&2
+            exit 1
+          fi
+          if ! docker image inspect "$SUMMARY_MODEL_IMAGE" >/dev/null 2>&1; then
+            cat "$pull_dir/output.log" >&2 || true
+            echo "Summary model image is unavailable after pull." >&2
+            exit 1
+          fi
 
           docker run --detach \
             --name reviewer-weekly-rss-model \
@@ -316,6 +341,7 @@ jobs:
                 continue
               fi
             fi
+            mkdir -p "$publish_worktree/content/updates"
 
             if ! "$generator" \
                 --week "$WEEK" \
@@ -325,9 +351,7 @@ jobs:
                 --output "$publish_worktree/weekly/$WEEK.md"; then
               printf 'summary\t%s\tgenerator failed\n' "$branch" >> "$failures"
             elif ! git -C "$publish_worktree" add \
-                "weekly/$WEEK.md" ||
-              { [[ -d "$publish_worktree/content/updates" ]] &&
-                ! git -C "$publish_worktree" add --all -- "content/updates"; }; then
+                --all -- "weekly/$WEEK.md" "content/updates"; then
               printf 'publish\t%s\tcould not stage generated content\n' "$branch" >> "$failures"
             elif ! git -C "$publish_worktree" diff --cached --quiet; then
               if ! git -C "$publish_worktree" commit --quiet \

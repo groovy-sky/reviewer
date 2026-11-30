@@ -292,7 +292,11 @@ starts pulling the published Nemotron image immediately after GHCR login, so
 the download overlaps the remaining setup and Laya classification. Laya is
 stopped before Nemotron starts, keeping both large models from being resident
 at the same time. The Laya model comes from the same pinned artifact
-configuration and is checksum-checked before use.
+configuration and is checksum-checked before use. The separate `Publish model
+images` workflow only packages and smoke-tests the Nemotron and LFM2.5 model
+runtime images; it does not generate or publish weekly update content. Weekly
+files are produced by `Weekly RSS summaries`, which builds the current Go
+generator from the checked-out `main` commit.
 The workflow writes the URL-keyed update documents and one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the
 corresponding source archive branch. Existing updates and reports from other
