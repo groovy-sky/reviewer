@@ -122,9 +122,9 @@ physical batch (`-ub`) must also fit the complete request.
 
 `generate-weekly-rss --laya /path/to/laya` uses this executable to assign the
 fixed states `Generally Available`, `Preview`, `Retirement`, `Tutorial`, or
-`Other` and to select an area from the reviewer's product taxonomy. The weekly summary
-workflow starts one warm daemon and reuses it for all selected entries, so the
-Q8 model is loaded only once per job.
+`Other` and to select an area from the reviewer's product taxonomy. Each
+parallel weekly feed job starts one warm daemon and reuses it for that feed's
+selected entries, so the Q8 model is loaded only once per job.
 
 ## Tests
 

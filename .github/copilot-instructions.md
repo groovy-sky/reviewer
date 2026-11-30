@@ -47,8 +47,8 @@ metadata back into rsscollector branches.
 - `scripts/download-model.sh`: model download helper.
 - `Dockerfile.model`: packaged review-model image.
 - `compose.yaml`: local review-model and optional Laya services.
-- `.github/workflows/weekly-rss-summaries.yml`: weekly classification,
-  summarization, and publication.
+- `.github/workflows/weekly-rss-summaries.yml`: model-free planning plus
+  parallel per-feed classification, summarization, and publication.
 - `.github/workflows/laya-image.yml`: reviewer-owned Laya image publication as
   `ghcr.io/<owner>/reviewer-laya`.
 - `.github/workflows/publish-models.yml`: Nemotron/LFM2.5 model images.
@@ -56,32 +56,38 @@ metadata back into rsscollector branches.
 
 ## Weekly RSS ownership and data flow
 
-1. Clone `groovy-sky/rsscollector` and fetch all `rss/*` branches.
-2. For each branch, select current entry revisions published in the requested
-   ISO week.
+1. In the planner job, clone `groovy-sky/rsscollector`, fetch all `rss/*`
+   branches, pin their commit SHAs, and use `generate-weekly-rss --count` to
+   count selected revisions for the requested ISO week. Emit a dynamic matrix
+   containing every branch, SHA, and count.
+2. Start one matrix job per feed with `fail-fast: false`. Fetch and check out
+   that feed at the planner's pinned source SHA.
 3. Read the compact revision plus matching enrichment; ignore legacy `state`,
    `area`, and `classification.json` data in the archive.
-4. Use `laya-cli` to classify title, summary, and selected full text.
-5. Save state and area to a temporary JSON cache outside the archive.
-6. Start pulling the Nemotron image immediately after GHCR login so download
-   overlaps the remaining setup and Laya classification. Require an explicit
-   successful status and local image inspection before stopping Laya and
-   starting Nemotron so pull failures cannot be mistaken for completion and
-   the two large models are never resident at the same time.
-7. Summarize with the prompt selected by state:
+4. A zero-count feed skips GHCR, Laya, and Nemotron and writes an empty
+   classification cache. A non-empty feed uses `laya-cli` to classify title,
+   summary, and selected full text and saves the state/area cache outside the
+   source archive.
+5. For a non-empty feed, start pulling the Nemotron image immediately after
+   GHCR login so download overlaps remaining setup and Laya classification.
+   Require an explicit successful status and local image inspection before
+   stopping Laya and starting Nemotron so pull failures cannot be mistaken for
+   completion and the two large models are never resident at the same time.
+6. Summarize with the prompt selected by state:
    - `Generally Available`, `Tutorial`, and `Other`: default prompt.
    - `Preview`: preview prompt.
    - `Retirement`: retirement prompt.
-8. Deduplicate normalized source URLs and persist one Hugo update document per
+7. Deduplicate normalized source URLs and persist one Hugo update document per
    URL as `content/updates/<source-url-sha256>.md`. Front matter records the
    publication date, summary, normalized status, classified area, source branch,
    and source URL.
-9. Reload and validate the persisted update documents, then generate the
+8. Reload and validate the persisted update documents, then generate the
    introduction and group bullets in `Generally Available`, `Preview`,
    `Retirement`, `Tutorial`, `Other` order. Remove redundant lifecycle prefixes.
-10. Publish the update documents and `weekly/<YYYY-Www>.md` together to the
-    matching reviewer `rss/*` branch. Stage `content/updates` explicitly even
-    for an empty week so stale-file deletions are committed.
+9. Publish the update documents and `weekly/<YYYY-Www>.md` together from only
+   the matrix job that owns the matching reviewer `rss/*` branch. Stage
+   `content/updates` explicitly even for an empty week so stale-file deletions
+   are committed.
 
 Model-derived classification belongs in reviewer-generated content, where the
 `status` and tag fields are part of the public update schema. It must never be
@@ -89,9 +95,9 @@ committed to rsscollector archive branches.
 
 Scheduled publication runs Monday after rsscollector has completed the Sunday
 archive window and targets the preceding completed ISO week. Manual runs
-without inputs target the current week. Process each archive branch
-independently and report branch errors after all remaining branches have been
-handled.
+without inputs target the current week. The matrix isolates each archive branch
+and its push. A failed branch job does not cancel other feeds, but any failed
+matrix job fails the workflow.
 
 ## Classification invariants
 

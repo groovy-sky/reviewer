@@ -25,13 +25,137 @@ env:
   LAYA_IMAGE: ghcr.io/${{ github.repository_owner }}/reviewer-laya:latest
 
 jobs:
-  publish:
-    name: Summarize and publish RSS archives
+  plan:
+    name: Plan weekly feed jobs
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 15
+    outputs:
+      week: ${{ steps.plan.outputs.week }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Select week and count feeds
+        id: plan
+        shell: bash
+        env:
+          WEEK_NUMBER: ${{ inputs.week_number }}
+          ISO_YEAR: ${{ inputs.iso_year }}
+          EVENT_NAME: ${{ github.event_name }}
+          RSS_SOURCE: ${{ runner.temp }}/rsscollector
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$WEEK_NUMBER" && -z "$ISO_YEAR" ]]; then
+            if [[ "$EVENT_NAME" == "schedule" ]]; then
+              weekday="$(date -u +%u)"
+              week="$(date -u -d "$weekday days ago" +%G-W%V)"
+            else
+              week="$(date -u +%G-W%V)"
+            fi
+          else
+            selected_year="${ISO_YEAR:-$(date -u +%G)}"
+            selected_week="${WEEK_NUMBER:-$(date -u +%V)}"
+            if [[ ! "$selected_year" =~ ^[0-9]{4}$ ]]; then
+              echo "iso_year must be a four-digit year" >&2
+              exit 1
+            fi
+            if [[ ! "$selected_week" =~ ^[0-9]{1,2}$ ]] ||
+              (( 10#$selected_week < 1 || 10#$selected_week > 53 )); then
+              echo "week_number must be a number from 1 to 53" >&2
+              exit 1
+            fi
+            max_week="$(date -u -d "${selected_year}-12-28" +%V)"
+            if (( 10#$selected_week > 10#$max_week )); then
+              echo "$selected_year only has $max_week ISO weeks" >&2
+              exit 1
+            fi
+            printf -v week '%s-W%02d' "$selected_year" "$((10#$selected_week))"
+          fi
+
+          echo "week=$week" >> "$GITHUB_OUTPUT"
+          echo "Planning ISO week $week."
+
+          git clone --quiet --filter=blob:none --no-checkout \
+            https://github.com/groovy-sky/rsscollector.git "$RSS_SOURCE"
+          git -C "$RSS_SOURCE" fetch --quiet --depth=1 origin \
+            '+refs/heads/rss*:refs/remotes/origin/rss*'
+
+          mapfile -t source_refs < <(
+            git -C "$RSS_SOURCE" for-each-ref \
+              --format='%(refname)' \
+              refs/remotes/origin |
+              while IFS= read -r ref; do
+                if [[ "$ref" == refs/remotes/origin/rss* ]]; then
+                  printf '%s\n' "$ref"
+                fi
+              done
+          )
+          if [[ "${#source_refs[@]}" -eq 0 ]]; then
+            echo "No rss* branches found in groovy-sky/rsscollector." >&2
+            exit 1
+          fi
+
+          generator="$RUNNER_TEMP/generate-weekly-rss"
+          go build -trimpath -o "$generator" ./cmd/generate-weekly-rss
+          matrix_file="$(mktemp)"
+          trap 'rm -f "$matrix_file"' EXIT
+
+          for source_ref in "${source_refs[@]}"; do
+            branch="${source_ref#refs/remotes/origin/}"
+            safe_branch="${branch//\//-}"
+            source_sha="$(git -C "$RSS_SOURCE" rev-parse "$source_ref")"
+            source_worktree="$RUNNER_TEMP/source-$safe_branch"
+
+            git -C "$RSS_SOURCE" worktree add --quiet --detach \
+              "$source_worktree" "$source_sha"
+            count="$("$generator" \
+              --count \
+              --source-directory "$source_worktree" \
+              --week "$week")"
+            if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+              echo "Invalid update count for $branch: $count" >&2
+              exit 1
+            fi
+            git -C "$RSS_SOURCE" worktree remove --force "$source_worktree"
+
+            jq -cn \
+              --arg branch "$branch" \
+              --arg source_sha "$source_sha" \
+              --argjson count "$count" \
+              '{branch: $branch, source_sha: $source_sha, count: $count}' \
+              >> "$matrix_file"
+            echo "$branch: $count update(s)."
+          done
+
+          matrix="$(jq -sc '{include: .}' "$matrix_file")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  feed:
+    name: Generate ${{ matrix.branch }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     permissions:
       contents: write
       packages: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      BRANCH: ${{ matrix.branch }}
+      SOURCE_SHA: ${{ matrix.source_sha }}
+      ITEM_COUNT: ${{ matrix.count }}
+      WEEK: ${{ needs.plan.outputs.week }}
     steps:
       - name: Check out reviewer
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -40,6 +164,7 @@ jobs:
           fetch-depth: 0
 
       - name: Log in to GHCR
+        if: matrix.count > 0
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -47,6 +172,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Start summary model pull
+        if: matrix.count > 0
         shell: bash
         run: |
           set -euo pipefail
@@ -75,89 +201,64 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Get ISO week
-        id: week
-        shell: bash
-        env:
-          WEEK_NUMBER: ${{ inputs.week_number }}
-          ISO_YEAR: ${{ inputs.iso_year }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-
-          if [[ -z "$WEEK_NUMBER" && -z "$ISO_YEAR" ]]; then
-            if [[ "$EVENT_NAME" == "schedule" ]]; then
-              # Select the preceding Sunday, even if this scheduled run is delayed.
-              weekday="$(date -u +%u)"
-              week="$(date -u -d "$weekday days ago" +%G-W%V)"
-            else
-              week="$(date -u +%G-W%V)"
-            fi
-          else
-            selected_year="${ISO_YEAR:-$(date -u +%G)}"
-            selected_week="${WEEK_NUMBER:-$(date -u +%V)}"
-            if [[ ! "$selected_year" =~ ^[0-9]{4}$ ]]; then
-              echo "iso_year must be a four-digit year" >&2
-              exit 1
-            fi
-            if [[ ! "$selected_week" =~ ^[0-9]{1,2}$ ]] ||
-              (( 10#$selected_week < 1 || 10#$selected_week > 53 )); then
-              echo "week_number must be a number from 1 to 53" >&2
-              exit 1
-            fi
-            # December 28 always falls in the last ISO week of its year.
-            max_week="$(date -u -d "${selected_year}-12-28" +%V)"
-            if (( 10#$selected_week > 10#$max_week )); then
-              echo "$selected_year only has $max_week ISO weeks" >&2
-              exit 1
-            fi
-            printf -v week '%s-W%02d' "$selected_year" "$((10#$selected_week))"
-          fi
-          echo "value=$week" >> "$GITHUB_OUTPUT"
-          echo "Generating ISO week $week."
-
       - name: Load Laya model configuration
+        if: matrix.count > 0
         shell: bash
         run: ./scripts/model-config.sh laya >> "$GITHUB_ENV"
 
       - name: Restore Laya model
+        if: matrix.count > 0
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/laya-model
           key: laya-model-${{ hashFiles('scripts/model-config.sh') }}
 
       - name: Download and verify Laya model
+        if: matrix.count > 0
         env:
           REVIEWER_MODEL: laya
           REVIEWER_MODEL_DIR: ${{ runner.temp }}/laya-model
-        run: |
-          ./scripts/download-model.sh
+        run: ./scripts/download-model.sh
 
       - name: Pull Laya image
+        if: matrix.count > 0
         run: docker pull "$LAYA_IMAGE"
 
       - name: Extract Laya CLI
+        if: matrix.count > 0
         run: |
           mkdir -p "$RUNNER_TEMP/laya-bin"
           container=$(docker create --name reviewer-laya-export "$LAYA_IMAGE")
           trap 'docker rm --force reviewer-laya-export >/dev/null 2>&1 || true' EXIT
           docker cp "$container:/usr/local/bin/laya" "$RUNNER_TEMP/laya-bin/laya"
 
-      - name: Fetch RSS archive branches
+      - name: Build weekly generator
+        run: go build -trimpath -o "$RUNNER_TEMP/generate-weekly-rss" ./cmd/generate-weekly-rss
+
+      - name: Fetch source branch
         shell: bash
         env:
           RSS_SOURCE: ${{ runner.temp }}/rsscollector
         run: |
+          set -euo pipefail
+
           git clone --quiet --filter=blob:none --no-checkout \
             https://github.com/groovy-sky/rsscollector.git "$RSS_SOURCE"
           git -C "$RSS_SOURCE" fetch --quiet --depth=1 origin \
-            '+refs/heads/rss*:refs/remotes/origin/rss*'
+            "$SOURCE_SHA"
+          safe_branch="${BRANCH//\//-}"
+          source_worktree="$RUNNER_TEMP/source-$safe_branch"
+          git -C "$RSS_SOURCE" worktree add --quiet --detach \
+            "$source_worktree" "$SOURCE_SHA"
+          echo "SAFE_BRANCH=$safe_branch" >> "$GITHUB_ENV"
+          echo "RSS_SOURCE=$RSS_SOURCE" >> "$GITHUB_ENV"
+          echo "SOURCE_WORKTREE=$source_worktree" >> "$GITHUB_ENV"
+          echo "CLASSIFICATIONS=$RUNNER_TEMP/classifications.json" >> "$GITHUB_ENV"
+          echo "PUBLISH_WORKTREE=$RUNNER_TEMP/publish-$safe_branch" >> "$GITHUB_ENV"
 
-      - name: Classify weekly RSS entries and start summary model
+      - name: Classify weekly feed
         shell: bash
         env:
-          RSS_SOURCE: ${{ runner.temp }}/rsscollector
-          WEEK: ${{ steps.week.outputs.value }}
           LAYA_ADDR: 127.0.0.1:18080
         run: |
           set -euo pipefail
@@ -167,82 +268,68 @@ jobs:
           }
           trap cleanup EXIT
 
-          docker run --detach \
-            --name reviewer-weekly-rss-laya \
-            --network host \
-            -e LLAMA_ARG_THREADS=2 \
-            -v "$RUNNER_TEMP/laya-model/laya.gguf:/models/laya.gguf:ro" \
-            --entrypoint /usr/local/bin/llama-server \
-            "$LAYA_IMAGE" \
-            -m /models/laya.gguf \
-            --host 127.0.0.1 \
-            --port 18080 \
-            -c 2048 -b 2048 -ub 2048 --parallel 1
-          ready=false
-          for attempt in $(seq 1 120); do
-            if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
-              ready=true
-              break
-            fi
-            if [[ "$(docker inspect --format '{{.State.Running}}' reviewer-weekly-rss-laya 2>/dev/null)" != "true" ]]; then
+          if (( ITEM_COUNT > 0 )); then
+            docker run --detach \
+              --name reviewer-weekly-rss-laya \
+              --network host \
+              -e LLAMA_ARG_THREADS=2 \
+              -v "$RUNNER_TEMP/laya-model/laya.gguf:/models/laya.gguf:ro" \
+              --entrypoint /usr/local/bin/llama-server \
+              "$LAYA_IMAGE" \
+              -m /models/laya.gguf \
+              --host 127.0.0.1 \
+              --port 18080 \
+              -c 2048 -b 2048 -ub 2048 --parallel 1
+            ready=false
+            for attempt in $(seq 1 120); do
+              if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
+                ready=true
+                break
+              fi
+              if [[ "$(docker inspect --format '{{.State.Running}}' \
+                reviewer-weekly-rss-laya 2>/dev/null)" != "true" ]]; then
+                docker logs reviewer-weekly-rss-laya
+                exit 1
+              fi
+              sleep 1
+            done
+            if [[ "$ready" != "true" ]]; then
               docker logs reviewer-weekly-rss-laya
+              echo "Laya did not become ready" >&2
               exit 1
             fi
-            sleep 1
-          done
-          if [[ "$ready" != "true" ]]; then
-            docker logs reviewer-weekly-rss-laya
-            echo "Laya did not become ready" >&2
-            exit 1
           fi
 
-          classification_root="$RUNNER_TEMP/weekly-rss-classifications"
-          failures="$RUNNER_TEMP/weekly-rss-failures.log"
-          mkdir -p "$classification_root"
-          : > "$failures"
-          generator="$RUNNER_TEMP/generate-weekly-rss"
-          go build -trimpath -o "$generator" ./cmd/generate-weekly-rss
-
-          mapfile -t source_refs < <(
-            git -C "$RSS_SOURCE" for-each-ref \
-              --format='%(refname)' \
-              refs/remotes/origin |
-              while IFS= read -r ref; do
-                if [[ "$ref" == refs/remotes/origin/rss* ]]; then
-                  printf '%s\n' "$ref"
-                fi
-              done
+          arguments=(
+            --source-directory "$SOURCE_WORKTREE"
+            --week "$WEEK"
+            --classification-output "$CLASSIFICATIONS"
           )
-          if [[ "${#source_refs[@]}" -eq 0 ]]; then
-            echo "No rss* branches found in groovy-sky/rsscollector." >&2
+          if (( ITEM_COUNT > 0 )); then
+            arguments+=(--laya "$RUNNER_TEMP/laya-bin/laya")
+          fi
+          "$RUNNER_TEMP/generate-weekly-rss" "${arguments[@]}"
+
+          classified_count="$(
+            jq -r '.announcements | length' "$CLASSIFICATIONS"
+          )"
+          if (( classified_count != ITEM_COUNT )); then
+            echo \
+              "Planned $ITEM_COUNT updates for $BRANCH but classified $classified_count." \
+              >&2
             exit 1
           fi
 
-          for source_ref in "${source_refs[@]}"; do
-            branch="${source_ref#refs/remotes/origin/}"
-            safe_branch="${branch//\//-}"
-            source_worktree="$RUNNER_TEMP/source-$safe_branch"
-            classifications="$classification_root/$safe_branch.json"
+          cleanup
+          git -C "$RSS_SOURCE" worktree remove --force "$SOURCE_WORKTREE"
+          trap - EXIT
 
-            echo "Classifying $branch."
-            if ! git -C "$RSS_SOURCE" worktree add --quiet --detach \
-              "$source_worktree" "$source_ref"; then
-              printf 'classification\t%s\tcould not create source worktree\n' "$branch" >> "$failures"
-              continue
-            fi
-            if ! "$generator" \
-                --source-directory "$source_worktree" \
-                --week "$WEEK" \
-                --laya "$RUNNER_TEMP/laya-bin/laya" \
-                --classification-output "$classifications"; then
-              printf 'classification\t%s\tgenerator failed\n' "$branch" >> "$failures"
-            fi
-            if ! git -C "$RSS_SOURCE" worktree remove --force "$source_worktree"; then
-              printf 'classification\t%s\tcould not remove source worktree\n' "$branch" >> "$failures"
-            fi
-          done
+      - name: Start summary model
+        if: matrix.count > 0
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          docker rm --force reviewer-weekly-rss-laya >/dev/null 2>&1 || true
           pull_dir="$RUNNER_TEMP/weekly-rss-summary-pull"
           ready=false
           for attempt in $(seq 1 1800); do
@@ -285,6 +372,11 @@ jobs:
               ready=true
               break
             fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' \
+              reviewer-weekly-rss-model 2>/dev/null)" != "true" ]]; then
+              docker logs reviewer-weekly-rss-model
+              exit 1
+            fi
             sleep 5
           done
           if [[ "$ready" != true ]]; then
@@ -294,97 +386,51 @@ jobs:
 
       - name: Generate and publish weekly updates
         shell: bash
-        env:
-          RSS_SOURCE: ${{ runner.temp }}/rsscollector
-          WEEK: ${{ steps.week.outputs.value }}
         run: |
           set -euo pipefail
 
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          classification_root="$RUNNER_TEMP/weekly-rss-classifications"
-          failures="$RUNNER_TEMP/weekly-rss-failures.log"
-          generator="$RUNNER_TEMP/generate-weekly-rss"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
 
-          mapfile -t source_refs < <(
-            git -C "$RSS_SOURCE" for-each-ref \
-              --format='%(refname)' \
-              refs/remotes/origin |
-              while IFS= read -r ref; do
-                if [[ "$ref" == refs/remotes/origin/rss* ]]; then
-                  printf '%s\n' "$ref"
-                fi
-              done
-          )
-          for source_ref in "${source_refs[@]}"; do
-            branch="${source_ref#refs/remotes/origin/}"
-            safe_branch="${branch//\//-}"
-            classifications="$classification_root/$safe_branch.json"
-            publish_worktree="$RUNNER_TEMP/publish-$safe_branch"
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch --quiet \
+              origin "$BRANCH:refs/remotes/origin/$BRANCH"
+            git worktree add --quiet -B "$BRANCH" \
+              "$PUBLISH_WORKTREE" "refs/remotes/origin/$BRANCH"
+          else
+            git worktree add --quiet --detach "$PUBLISH_WORKTREE" main
+            git -C "$PUBLISH_WORKTREE" switch --quiet --orphan "$BRANCH"
+          fi
+          mkdir -p "$PUBLISH_WORKTREE/content/updates"
 
-            echo "Summarizing $branch."
-            if [[ ! -f "$classifications" ]]; then
-              echo "Skipping $branch because classification did not complete." >&2
-              continue
-            fi
-            if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-              if ! git fetch --quiet origin "$branch:refs/remotes/origin/$branch" ||
-                ! git worktree add --quiet -B "$branch" \
-                  "$publish_worktree" "refs/remotes/origin/$branch"; then
-                printf 'publish\t%s\tcould not create publish worktree\n' "$branch" >> "$failures"
-                continue
-              fi
-            else
-              if ! git worktree add --quiet --detach "$publish_worktree" main ||
-                ! git -C "$publish_worktree" switch --quiet --orphan "$branch"; then
-                printf 'publish\t%s\tcould not initialize publish branch\n' "$branch" >> "$failures"
-                continue
-              fi
-            fi
-            mkdir -p "$publish_worktree/content/updates"
+          "$RUNNER_TEMP/generate-weekly-rss" \
+            --week "$WEEK" \
+            --classification-input "$CLASSIFICATIONS" \
+            --content-directory "$PUBLISH_WORKTREE/content" \
+            --branch "$BRANCH" \
+            --output "$PUBLISH_WORKTREE/weekly/$WEEK.md"
 
-            if ! "$generator" \
-                --week "$WEEK" \
-                --classification-input "$classifications" \
-                --content-directory "$publish_worktree/content" \
-                --branch "$branch" \
-                --output "$publish_worktree/weekly/$WEEK.md"; then
-              printf 'summary\t%s\tgenerator failed\n' "$branch" >> "$failures"
-            elif ! git -C "$publish_worktree" add \
-                --all -- "weekly/$WEEK.md" "content/updates"; then
-              printf 'publish\t%s\tcould not stage generated content\n' "$branch" >> "$failures"
-            elif ! git -C "$publish_worktree" diff --cached --quiet; then
-              if ! git -C "$publish_worktree" commit --quiet \
-                  -m "Add $WEEK RSS updates for $branch" \
-                  -m "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>" ||
-                ! git -C "$publish_worktree" push origin \
-                  "$branch:refs/heads/$branch"; then
-                printf 'publish\t%s\tcommit or push failed\n' "$branch" >> "$failures"
-              fi
-            else
-              echo "No generated content changes for $branch."
-            fi
-            if ! git worktree remove --force "$publish_worktree"; then
-              printf 'publish\t%s\tcould not remove publish worktree\n' "$branch" >> "$failures"
-            fi
-          done
+          git -C "$PUBLISH_WORKTREE" add --all -- \
+            "weekly/$WEEK.md" \
+            "content/updates"
+          if ! git -C "$PUBLISH_WORKTREE" diff --cached --quiet; then
+            git -C "$PUBLISH_WORKTREE" commit --quiet \
+              -m "Add $WEEK RSS updates for $BRANCH" \
+              -m "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+            git -C "$PUBLISH_WORKTREE" push \
+              origin "$BRANCH:refs/heads/$BRANCH"
+          else
+            echo "No generated content changes for $BRANCH."
+          fi
+          git worktree remove --force "$PUBLISH_WORKTREE"
 
       - name: Stop model daemons
         if: always()
         shell: bash
         run: |
           docker rm --force reviewer-weekly-rss-laya >/dev/null 2>&1 || true
-          if docker container inspect reviewer-weekly-rss-model >/dev/null 2>&1; then
+          if docker container inspect \
+            reviewer-weekly-rss-model >/dev/null 2>&1; then
             docker rm --force reviewer-weekly-rss-model
-          fi
-
-      - name: Fail after feed-level processing
-        if: always()
-        shell: bash
-        run: |
-          failures="$RUNNER_TEMP/weekly-rss-failures.log"
-          if [[ -s "$failures" ]]; then
-            echo "One or more feeds failed:" >&2
-            cat "$failures" >&2
-            exit 1
           fi

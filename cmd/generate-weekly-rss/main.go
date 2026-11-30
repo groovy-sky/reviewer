@@ -29,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	branch := ""
 	classificationInput := ""
 	classificationOutput := ""
+	countOnly := false
 	layaExecutable := env("REVIEWER_LAYA_EXECUTABLE", "")
 	llmURL := env("REVIEWER_LLM_URL", "http://127.0.0.1:8080")
 	model := env("REVIEWER_LLM_MODEL", "nemotron-3-nano-4b")
@@ -44,6 +45,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&branch, "branch", "", "source branch recorded in update tags")
 	flags.StringVar(&classificationInput, "classification-input", "", "read precomputed state and area classifications")
 	flags.StringVar(&classificationOutput, "classification-output", "", "write state and area classifications and exit")
+	flags.BoolVar(&countOnly, "count", false, "print the number of announcements for the week without loading models")
 	flags.StringVar(&layaExecutable, "laya", layaExecutable, "path to laya CLI for state and area classification")
 	flags.StringVar(&llmURL, "llm-url", llmURL, "llama.cpp OpenAI-compatible base URL")
 	flags.StringVar(&model, "model", model, "model alias exposed by llama.cpp")
@@ -62,18 +64,41 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if countOnly {
+		if flags.NArg() != 0 ||
+			week == "" ||
+			sourceDirectory == "" ||
+			output != "" ||
+			contentDirectory != "" ||
+			classificationInput != "" ||
+			classificationOutput != "" {
+			_, _ = fmt.Fprintln(
+				stderr,
+				"error: --count requires --source-directory and --week and no output mode",
+			)
+			flags.Usage()
+			return 2
+		}
+		_, announcements, err := weeklyrss.CollectAnnouncements(sourceDirectory, week)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, len(announcements))
+		return 0
+	}
 	if flags.NArg() != 0 ||
 		week == "" ||
 		(output == "" && classificationOutput == "") ||
 		(classificationOutput == "" && contentDirectory == "") ||
 		(classificationInput != "" && classificationOutput != "") ||
 		(classificationInput == "" && sourceDirectory == "") ||
-		(classificationInput == "" && layaExecutable == "") ||
 		(classificationOutput != "" && output != "") {
 		_, _ = fmt.Fprintln(
 			stderr,
 			"error: render requires --week, --output, --content-directory plus either "+
-				"--source-directory/--laya or --classification-input; "+
+				"--source-directory (and --laya for a non-empty feed) or "+
+				"--classification-input; "+
 				"--classification-output writes a classified cache instead",
 		)
 		flags.Usage()
@@ -113,19 +138,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
-		classifier, err := classify.NewLaya(layaExecutable)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-			return 2
-		}
-		if err := weeklyrss.ClassifyAnnouncements(
-			context.Background(),
-			announcements,
-			classifier,
-			stderr,
-		); err != nil {
-			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-			return 1
+		if len(announcements) > 0 {
+			if strings.TrimSpace(layaExecutable) == "" {
+				_, _ = fmt.Fprintln(stderr, "error: --laya is required when announcements need classification")
+				return 2
+			}
+			classifier, err := classify.NewLaya(layaExecutable)
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+				return 2
+			}
+			if err := weeklyrss.ClassifyAnnouncements(
+				context.Background(),
+				announcements,
+				classifier,
+				stderr,
+			); err != nil {
+				_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
 		}
 	}
 	if classificationOutput != "" {

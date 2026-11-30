@@ -221,6 +221,14 @@ explicit inputs selects the current UTC ISO week. The workflow checks each
 a numeric `published_at` epoch timestamp in that week. Matching provider
 enrichments take precedence over source-truncated feed text.
 
+Before loading a model, a lightweight planning job builds the generator, checks
+out every source branch, and runs `generate-weekly-rss --count` for the selected
+week. The planner emits a dynamic matrix containing the branch, pinned source
+commit SHA, and announcement count. Each row then runs on a separate GitHub
+Actions runner, so feeds query the model concurrently. A feed with no updates
+skips GHCR login, model downloads, Laya, and Nemotron; it only creates the
+empty-week report and synchronizes any stale update files.
+
 Each selected announcement is summarized independently by the published
 Nemotron model using only its announcement content. Before summarization, the
 Go `generate-weekly-rss` command runs the repository's Laya CLI over every
@@ -287,31 +295,37 @@ back to the rsscollector source archive. The area taxonomy is:
 - `IoT`
 - `Other`
 
-The workflow stores state and area classifications in a temporary cache. It
-starts pulling the published Nemotron image immediately after GHCR login, so
-the download overlaps the remaining setup and Laya classification. Laya is
-stopped before Nemotron starts, keeping both large models from being resident
-at the same time. The Laya model comes from the same pinned artifact
-configuration and is checksum-checked before use. The separate `Publish model
-images` workflow only packages and smoke-tests the Nemotron and LFM2.5 model
-runtime images; it does not generate or publish weekly update content. Weekly
-files are produced by `Weekly RSS summaries`, which builds the current Go
-generator from the checked-out `main` commit.
+Each non-empty feed job stores its state and area classifications in a
+temporary cache. It starts pulling the published Nemotron image before setting
+up Laya, so the download overlaps model preparation and classification. Laya
+is stopped before Nemotron starts, keeping both large models from being
+resident at the same time. The Laya model comes from the same pinned artifact
+configuration and is checksum-checked before use. The matrix uses
+`fail-fast: false`, so one feed failure does not cancel the others; the
+workflow still fails if any feed job fails. Each job publishes only its own
+branch, so feed jobs cannot race while pushing.
+
+The separate `Publish model images` workflow only packages and smoke-tests the
+Nemotron and LFM2.5 model runtime images; it does not generate or publish
+weekly update content. Weekly files are produced by `Weekly RSS summaries`,
+which builds the current Go generator from the checked-out `main` commit.
 The workflow writes the URL-keyed update documents and one
 `weekly/<YYYY-Www>.md` report to the `reviewer` branch with the same name as the
 corresponding source archive branch. Existing updates and reports from other
 weeks are preserved; rerunning a week synchronizes that week's update set.
-An individual branch failure no longer prevents the remaining branches from
-being classified, summarized, and published. The workflow records branch
-errors and marks the job failed only after all independent feeds have been
-processed. The workflow can also be started manually with an optional
-`week_number` from 1 to 53 and `iso_year`; omitted values default to the
-current UTC ISO week and year for manual runs.
+The workflow can also be started manually with an optional `week_number` from
+1 to 53 and `iso_year`; omitted values default to the current UTC ISO week and
+year for manual runs.
 
 Both automation utilities are native Go commands and can be run locally. For a
 complete two-phase weekly run:
 
 ```bash
+go run ./cmd/generate-weekly-rss \
+  --count \
+  --source-directory /path/to/checked-out/rss-branch \
+  --week 2026-W47
+
 go run ./cmd/generate-weekly-rss \
   --source-directory /path/to/checked-out/rss-branch \
   --week 2026-W47 \

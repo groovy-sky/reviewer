@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -113,5 +114,113 @@ func TestRunRequiresContentDirectoryForRendering(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "--content-directory") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestRunCountsAnnouncementsWithoutLoadingModels(t *testing.T) {
+	root := t.TempDir()
+	createRSSArchive(t, root, "test-feed", []testArchiveEntry{
+		{
+			key:       "selected",
+			revision:  strings.Repeat("a", 64),
+			published: time.Date(2026, time.November, 18, 12, 0, 0, 0, time.UTC),
+		},
+		{
+			key:       "previous",
+			revision:  strings.Repeat("b", 64),
+			published: time.Date(2026, time.November, 10, 12, 0, 0, 0, time.UTC),
+		},
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--count",
+		"--source-directory", root,
+		"--week", "2026-W47",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	if stdout.String() != "1\n" {
+		t.Fatalf("stdout = %q, want 1", stdout.String())
+	}
+}
+
+func TestRunClassifiesEmptyFeedWithoutLaya(t *testing.T) {
+	root := t.TempDir()
+	createRSSArchive(t, root, "empty-feed", nil)
+	output := filepath.Join(t.TempDir(), "classifications.json")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--source-directory", root,
+		"--week", "2026-W47",
+		"--classification-output", output,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	cache, err := weeklyrss.LoadClassificationCache(output, "2026-W47")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.FeedID != "empty-feed" || len(cache.Announcements) != 0 {
+		t.Fatalf("cache = %+v", cache)
+	}
+}
+
+type testArchiveEntry struct {
+	key       string
+	revision  string
+	published time.Time
+}
+
+func createRSSArchive(
+	t *testing.T,
+	root, feedID string,
+	entries []testArchiveEntry,
+) {
+	t.Helper()
+	feed := filepath.Join(root, "feeds", feedID)
+	if err := os.MkdirAll(filepath.Join(feed, "weeks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestJSON(t, filepath.Join(feed, "feed.json"), map[string]any{
+		"id":  feedID,
+		"url": "https://example.com/feed",
+	})
+	for _, entry := range entries {
+		year, week := entry.published.ISOWeek()
+		base := filepath.Join(
+			feed,
+			"weeks",
+			fmt.Sprintf("%d-W%02d", year, week),
+			entry.key,
+		)
+		revisions := filepath.Join(base, "revisions")
+		if err := os.MkdirAll(revisions, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestJSON(t, filepath.Join(base, "index.json"), map[string]any{
+			"entry_key":        entry.key,
+			"current_revision": entry.revision,
+		})
+		writeTestJSON(t, filepath.Join(revisions, entry.revision+".json"), map[string]any{
+			"title":        "Update " + entry.key,
+			"url":          "https://example.com/updates/" + entry.key,
+			"published_at": entry.published.Unix(),
+			"summary":      "Summary for " + entry.key,
+		})
+	}
+}
+
+func writeTestJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
