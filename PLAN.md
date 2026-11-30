@@ -62,7 +62,8 @@ Differences from the MVP text: status definitions come from
 full UTC timestamp, feed names are tags, and there are no per-tag pages. The
 presentation also departs from the MVP list: updates are a dense board of
 state-colored stickers that show only the title, with the summary in a hover
-or focus popover, a one-row toolbar, and ☀/⏾ theme buttons.
+or focus popover, a one-row toolbar, ☀/⏾ theme buttons, and a
+combination-lock control that selects the displayed ISO week and year.
 
 ## Design
 
@@ -117,6 +118,10 @@ site/
 - Pointing at a sticker, or focusing it from the keyboard, shows its summary
   popover; clicking it opens the original update. On touch screens the detail
   is shown inline instead.
+- A year wheel and a week wheel select one ISO week (UTC); the board shows
+  only that week and opens on the latest one. The wheels turn with arrow keys,
+  the mouse wheel, a click on the upper or lower half, or a drag, roll over
+  year boundaries, and stop at the first and last week that have updates.
 - The tag menu checkboxes and the removable chips always show the same
   selection. Stickers carry no tag buttons.
 - Several selected tags match updates carrying any of them. "Clear filters"
@@ -128,7 +133,8 @@ site/
   active, only the selected tag groups are shown.
 - Grouped by tag or month, a text legend names the status colors, and every
   popover names the status. Status is never conveyed by colour alone.
-- Filters and grouping live in the URL (`?tags=Security,Networking&group=status`).
+- The week, filters, and grouping live in the URL
+  (`?week=2026-W45&tags=Security,Networking&group=status`).
   Theme lives in local storage and is chosen with ☀ and ⏾ buttons; choosing
   the theme the system already uses returns to following the system.
 - All controls work from the keyboard and have visible focus.

@@ -41,6 +41,15 @@
 
   <header id="toolbar" class="toolbar">
     <h1>{{ .Site.Title }}</h1>
+    <div id="week-lock" class="week-lock" role="group" aria-label="Week and year">
+      <div id="year-wheel" class="tumbler" role="spinbutton" tabindex="0" aria-label="Year">
+        <div class="tumbler-strip" aria-hidden="true"></div>
+      </div>
+      <div id="week-wheel" class="tumbler" role="spinbutton" tabindex="0" aria-label="Week">
+        <div class="tumbler-strip" aria-hidden="true"></div>
+      </div>
+    </div>
+    <p id="week-range" class="week-range" aria-live="polite"></p>
     <div class="toolbar-controls">
       <details id="tag-menu" class="tag-menu">
         <summary>Tags<span id="tag-count" class="tag-count"></span></summary>

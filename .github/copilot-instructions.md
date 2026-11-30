@@ -145,6 +145,11 @@ matrix job fails the workflow.
 - Status must never be conveyed by color alone: keep the text in the status
   group heading, the legend for tag and month grouping, and the popover.
 - The script reads tags from each sticker's `data-tags` JSON attribute.
+- The week lock selects one ISO week computed in UTC from `data-date`, the
+  same `YYYY-Www` identity the weekly reports use. It is bounded by the first
+  and last week that have updates, defaults to the latest week, and stores a
+  non-default selection in the `week` URL parameter. Without JavaScript every
+  week stays visible.
 - Keep filtering and grouping in vanilla JavaScript and preserve the
   server-rendered status groups for no-JavaScript readers.
 

@@ -340,13 +340,20 @@ The site has one page with:
 - the summary, status, area, date, and source feeds in a popover when a note
   is pointed at or reached with the keyboard (shown inline on touch screens);
 - a click anywhere on a note opening the original update;
+- a combination-lock control with a year wheel and a week wheel; the board
+  shows the updates published in the dialed ISO week (UTC), starting at the
+  latest week. Turn a wheel with the arrow keys, the mouse wheel, a click on
+  its upper or lower half, or a drag. The wheels stop at the first and last
+  week that have updates;
 - a one-row toolbar with a tag menu (any-match semantics, synchronized
   removable chips) and grouping by status, tag, or publication month;
-- bookmarkable `tags` and `group` URL parameters;
+- bookmarkable `week` (`YYYY-Www`), `tags`, and `group` URL parameters; a URL
+  without `week` always opens the latest week;
 - ☀ and ⏾ theme buttons persisted in local storage; the page follows the
   system theme until one is chosen, and again when the chosen theme matches
   the system;
-- a complete server-rendered status view when JavaScript is unavailable.
+- a complete server-rendered status view of every week when JavaScript is
+  unavailable.
 
 Status fill colors are the `Color` and `DarkColor` fields of each state in
 [`internal/classify/taxonomy.go`](internal/classify/taxonomy.go). Status is

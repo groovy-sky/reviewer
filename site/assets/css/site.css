@@ -83,8 +83,89 @@ a {
 }
 
 .toolbar-controls,
-.theme-toggle {
+.theme-toggle,
+.week-lock,
+.week-range {
   display: none;
+}
+
+.js .week-lock {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--border);
+  border-radius: 0.4rem;
+}
+
+.js .week-range {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+}
+
+.tumbler {
+  position: relative;
+  width: 3.4rem;
+  height: 2.5rem;
+  overflow: hidden;
+  background:
+    linear-gradient(rgb(0 0 0 / 0.22), transparent 32%, transparent 68%, rgb(0 0 0 / 0.22)),
+    var(--surface);
+  border-radius: 0.25rem;
+  font: 700 1rem/1.25rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.tumbler::after {
+  content: "";
+  position: absolute;
+  inset: calc(50% - 0.7rem) 0;
+  border-block: 1px solid var(--accent);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.tumbler-strip {
+  display: grid;
+  grid-auto-rows: 1.25rem;
+  transform: translateY(-0.625rem);
+}
+
+.tumbler-strip span:not(.current) {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.tumbler-strip.roll-down {
+  animation: tumble-down 0.16s ease-out;
+}
+
+.tumbler-strip.roll-up {
+  animation: tumble-up 0.16s ease-out;
+}
+
+@keyframes tumble-down {
+  from {
+    transform: translateY(-1.875rem);
+  }
+}
+
+@keyframes tumble-up {
+  from {
+    transform: translateY(0.625rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tumbler-strip.roll-down,
+  .tumbler-strip.roll-up {
+    animation: none;
+  }
 }
 
 .js .toolbar-controls {

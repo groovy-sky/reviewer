@@ -14,22 +14,109 @@
   const resultCount = document.getElementById("result-count");
   const emptyResults = document.getElementById("empty-results");
   const legend = document.getElementById("legend");
+  const weekLock = document.getElementById("week-lock");
+  const yearWheel = document.getElementById("year-wheel");
+  const weekWheel = document.getElementById("week-wheel");
+  const weekRange = document.getElementById("week-range");
   const themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
   const taxonomy = JSON.parse(document.getElementById("taxonomy-data").textContent);
   const tagData = JSON.parse(document.getElementById("tag-data").textContent);
+
+  const dayMs = 86400000;
+
+  // ISO 8601 weeks in UTC, matching the weekly reports (YYYY-Www).
+  function isoWeek(time) {
+    const source = new Date(time);
+    const date = new Date(Date.UTC(
+      source.getUTCFullYear(),
+      source.getUTCMonth(),
+      source.getUTCDate()
+    ));
+    date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
+    const year = date.getUTCFullYear();
+    return {
+      year,
+      week: Math.ceil(((date - Date.UTC(year, 0, 1)) / dayMs + 1) / 7)
+    };
+  }
+
+  function weekKey(value) {
+    return value.year * 100 + value.week;
+  }
+
+  function weekID(value) {
+    return `${value.year}-W${String(value.week).padStart(2, "0")}`;
+  }
+
+  function weeksInYear(year) {
+    return isoWeek(Date.UTC(year, 11, 28)).week;
+  }
+
+  function weekStart(value) {
+    const januaryFourth = Date.UTC(value.year, 0, 4);
+    const day = new Date(januaryFourth).getUTCDay() || 7;
+    return januaryFourth - (day - 1) * dayMs + (value.week - 1) * 7 * dayMs;
+  }
 
   const areaNames = new Set(tagData.areas);
   const knownTags = tagData.all;
   const knownTagSet = new Set(knownTags);
   const updates = Array.from(container.querySelectorAll(".update"))
-    .map((node) => ({
-      node: node.cloneNode(true),
-      status: node.dataset.status,
-      month: node.dataset.month,
-      date: Date.parse(node.dataset.date),
-      tags: JSON.parse(node.dataset.tags)
-    }))
+    .map((node) => {
+      const date = Date.parse(node.dataset.date);
+      return {
+        node: node.cloneNode(true),
+        status: node.dataset.status,
+        month: node.dataset.month,
+        date,
+        week: weekKey(isoWeek(date)),
+        tags: JSON.parse(node.dataset.tags)
+      };
+    })
     .sort((left, right) => right.date - left.date);
+
+  // The lock only turns between the first and the last week that has updates.
+  const latestWeek = updates.length > 0 ? isoWeek(updates[0].date) : null;
+  const earliestWeek = updates.length > 0
+    ? isoWeek(updates[updates.length - 1].date)
+    : null;
+
+  function selectableWeek(value) {
+    return latestWeek !== null &&
+      value.week >= 1 &&
+      value.week <= weeksInYear(value.year) &&
+      weekKey(value) >= weekKey(earliestWeek) &&
+      weekKey(value) <= weekKey(latestWeek);
+  }
+
+  function shiftWeek(value, delta) {
+    let year = value.year;
+    let week = value.week + delta;
+    if (week < 1) {
+      year -= 1;
+      week = weeksInYear(year);
+    } else if (week > weeksInYear(year)) {
+      year += 1;
+      week = 1;
+    }
+    const shifted = { year, week };
+    return selectableWeek(shifted) ? shifted : null;
+  }
+
+  function shiftYear(value, delta) {
+    const year = value.year + delta;
+    if (latestWeek === null || year < earliestWeek.year || year > latestWeek.year) {
+      return null;
+    }
+    const shifted = { year, week: Math.min(value.week, weeksInYear(year)) };
+    if (weekKey(shifted) < weekKey(earliestWeek)) {
+      return earliestWeek;
+    }
+    if (weekKey(shifted) > weekKey(latestWeek)) {
+      return latestWeek;
+    }
+    return shifted;
+  }
 
   function populateTagFilter() {
     const groups = [
@@ -62,7 +149,12 @@
       .split(",")
       .filter((tag) => knownTagSet.has(tag));
     const requestedGroup = params.get("group");
+    const requestedWeek = /^(\d{4})-W(\d{2})$/.exec(params.get("week") || "");
+    const week = requestedWeek
+      ? { year: Number(requestedWeek[1]), week: Number(requestedWeek[2]) }
+      : latestWeek;
     return {
+      week: week !== null && selectableWeek(week) ? week : latestWeek,
       tags: new Set(requestedTags),
       group: ["status", "tag", "month"].includes(requestedGroup)
         ? requestedGroup
@@ -76,6 +168,10 @@
     const url = new URL(window.location.href);
     url.searchParams.delete("tags");
     url.searchParams.delete("group");
+    url.searchParams.delete("week");
+    if (state.week !== null && weekKey(state.week) !== weekKey(latestWeek)) {
+      url.searchParams.set("week", weekID(state.week));
+    }
     if (state.tags.size > 0) {
       url.searchParams.set("tags", Array.from(state.tags).sort().join(","));
     }
@@ -83,6 +179,10 @@
       url.searchParams.set("group", state.group);
     }
     window.history.replaceState(null, "", url);
+  }
+
+  function inSelectedWeek(update) {
+    return state.week !== null && update.week === weekKey(state.week);
   }
 
   function matches(update) {
@@ -154,8 +254,73 @@
     }).format(date);
   }
 
+  const rangeFormat = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC"
+  });
+
+  function renderWheel(wheel, rows, key, valueText) {
+    const strip = wheel.querySelector(".tumbler-strip");
+    const previous = Number(wheel.dataset.key);
+    strip.replaceChildren(...rows.map((text, index) => {
+      const row = document.createElement("span");
+      row.textContent = text;
+      row.classList.toggle("current", index === 1);
+      return row;
+    }));
+    strip.classList.remove("roll-down", "roll-up");
+    if (wheel.dataset.key !== undefined && previous !== key) {
+      void strip.offsetWidth;
+      strip.classList.add(key > previous ? "roll-down" : "roll-up");
+    }
+    wheel.dataset.key = String(key);
+    wheel.setAttribute("aria-valuenow", rows[1].replace(/\D/g, ""));
+    wheel.setAttribute("aria-valuetext", valueText);
+  }
+
+  function renderLock() {
+    if (state.week === null) {
+      weekLock.hidden = true;
+      weekRange.hidden = true;
+      return;
+    }
+    const start = weekStart(state.week);
+    const range = rangeFormat.formatRange(start, start + 6 * dayMs);
+    const yearLabel = (value) => (value ? String(value.year) : "");
+    const weekLabel = (value) =>
+      (value ? `W${String(value.week).padStart(2, "0")}` : "");
+    renderWheel(
+      yearWheel,
+      [
+        state.week.year < latestWeek.year ? String(state.week.year + 1) : "",
+        yearLabel(state.week),
+        state.week.year > earliestWeek.year ? String(state.week.year - 1) : ""
+      ],
+      state.week.year,
+      String(state.week.year)
+    );
+    yearWheel.setAttribute("aria-valuemin", String(earliestWeek.year));
+    yearWheel.setAttribute("aria-valuemax", String(latestWeek.year));
+    renderWheel(
+      weekWheel,
+      [
+        weekLabel(shiftWeek(state.week, 1)),
+        weekLabel(state.week),
+        weekLabel(shiftWeek(state.week, -1))
+      ],
+      weekKey(state.week),
+      `Week ${state.week.week}, ${range}`
+    );
+    weekWheel.setAttribute("aria-valuemin", "1");
+    weekWheel.setAttribute("aria-valuemax", String(weeksInYear(state.week.year)));
+    weekRange.textContent = range;
+  }
+
   function render() {
-    const matching = updates.filter(matches);
+    const inWeek = updates.filter(inSelectedWeek);
+    const matching = inWeek.filter(matches);
     const fragment = document.createDocumentFragment();
     for (const definition of groupDefinitions(matching)) {
       if (definition.updates.length > 0) {
@@ -166,7 +331,11 @@
     resultCount.textContent =
       `${matching.length} ${matching.length === 1 ? "update" : "updates"}`;
     emptyResults.hidden = matching.length !== 0;
+    emptyResults.textContent = inWeek.length === 0
+      ? "No updates in this week."
+      : "No updates in this week match the selected tags.";
     legend.hidden = state.group === "status";
+    renderLock();
 
     for (const checkbox of tagOptions.querySelectorAll("input")) {
       checkbox.checked = state.tags.has(checkbox.value);
@@ -207,6 +376,77 @@
       tagMenu.querySelector("summary").focus();
     }
   });
+
+  function selectWeek(value) {
+    if (value === null || weekKey(value) === weekKey(state.week)) {
+      return;
+    }
+    state.week = value;
+    render();
+  }
+
+  // Up, a click on the upper half, scrolling up, or dragging down all bring
+  // the later value shown above the current one into the window.
+  function bindWheel(wheel, shift, first, last) {
+    const turn = (delta) => {
+      if (state.week !== null) {
+        selectWeek(shift(state.week, delta));
+      }
+    };
+    wheel.addEventListener("keydown", (event) => {
+      const actions = {
+        ArrowUp: () => turn(1),
+        ArrowDown: () => turn(-1),
+        Home: () => selectWeek(first()),
+        End: () => selectWeek(last())
+      };
+      if (actions[event.key]) {
+        event.preventDefault();
+        actions[event.key]();
+      }
+    });
+    let lastTurn = 0;
+    wheel.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      if (event.deltaY !== 0 && event.timeStamp - lastTurn > 60) {
+        lastTurn = event.timeStamp;
+        turn(event.deltaY < 0 ? 1 : -1);
+      }
+    }, { passive: false });
+    let dragY = null;
+    let dragged = false;
+    wheel.addEventListener("pointerdown", (event) => {
+      dragY = event.clientY;
+      dragged = false;
+      wheel.setPointerCapture(event.pointerId);
+    });
+    wheel.addEventListener("pointermove", (event) => {
+      if (dragY === null || Math.abs(event.clientY - dragY) < 18) {
+        return;
+      }
+      turn(event.clientY > dragY ? 1 : -1);
+      dragY = event.clientY;
+      dragged = true;
+    });
+    wheel.addEventListener("pointerup", (event) => {
+      if (dragY !== null && !dragged) {
+        const box = wheel.getBoundingClientRect();
+        turn(event.clientY < box.top + box.height / 2 ? 1 : -1);
+      }
+      dragY = null;
+    });
+    wheel.addEventListener("pointercancel", () => {
+      dragY = null;
+    });
+  }
+
+  bindWheel(
+    yearWheel,
+    shiftYear,
+    () => shiftYear(state.week, earliestWeek.year - state.week.year),
+    () => shiftYear(state.week, latestWeek.year - state.week.year)
+  );
+  bindWheel(weekWheel, shiftWeek, () => earliestWeek, () => latestWeek);
 
   groupBy.addEventListener("change", () => {
     state.group = groupBy.value;
