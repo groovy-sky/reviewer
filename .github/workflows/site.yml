@@ -1,0 +1,82 @@
+name: Publish updates website
+
+on:
+  schedule:
+    - cron: "47 7 * * *"
+  workflow_run:
+    workflows: ["Weekly RSS summaries"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - cmd/build-site-content/**
+      - internal/sitecontent/**
+      - internal/classify/taxonomy.go
+      - internal/weeklyrss/updates.go
+      - scripts/assemble-site.sh
+      - scripts/install-hugo.sh
+      - Makefile
+      - .github/workflows/site.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - name: Install Hugo
+        shell: bash
+        run: bash scripts/install-hugo.sh "$RUNNER_TEMP/hugo" >/dev/null
+      - name: Assemble update content
+        shell: bash
+        run: bash scripts/assemble-site.sh
+      - name: Build site
+        shell: bash
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          "$RUNNER_TEMP/hugo/hugo" \
+            --source site \
+            --baseURL "$BASE_URL/" \
+            --cleanDestinationDir \
+            --gc \
+            --minify
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: site/public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

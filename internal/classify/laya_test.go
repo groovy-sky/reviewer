@@ -54,30 +54,22 @@ esac
 	if string(args) != wantArgs {
 		t.Fatalf("arguments = %q", args)
 	}
-	for _, state := range []string{
-		StateGenerallyAvailable, StatePreview, StateRetirement, StateTutorial, StateOther,
-	} {
-		if !strings.Contains(choicesJSON, state) {
-			t.Fatalf("choices do not contain %q: %s", state, choicesJSON)
+	for _, definition := range StateDefinitions() {
+		if !strings.Contains(choicesJSON, definition.Name) {
+			t.Fatalf("choices do not contain %q: %s", definition.Name, choicesJSON)
 		}
-	}
-	wantAreas := []string{
-		AreaAI, AreaDataAnalytics, AreaDatabases, AreaCompute, AreaNetworking,
-		AreaStorage, AreaSecurity, AreaIdentity, AreaDevOps,
-		AreaApplicationPlatforms, AreaIntegration, AreaBusinessApplications,
-		AreaCollaboration, AreaDigitalWorkspaces, AreaOperations, AreaGovernance,
-		AreaCompliance, AreaMigration, AreaHybridCloud, AreaIoT, AreaOther,
 	}
 	var areas map[string]string
 	if err := json.Unmarshal([]byte(areaChoicesJSON), &areas); err != nil {
 		t.Fatal(err)
 	}
-	if len(areas) != len(wantAreas) {
-		t.Fatalf("area choices count = %d, want %d: %s", len(areas), len(wantAreas), areaChoicesJSON)
+	definitions := AreaDefinitions()
+	if len(areas) != len(definitions) {
+		t.Fatalf("area choices count = %d, want %d: %s", len(areas), len(definitions), areaChoicesJSON)
 	}
-	for _, area := range wantAreas {
-		if _, ok := areas[area]; !ok {
-			t.Fatalf("area choices do not contain %q: %s", area, areaChoicesJSON)
+	for _, definition := range definitions {
+		if areas[definition.Name] != definition.Description {
+			t.Fatalf("area choices do not contain definition %+v: %s", definition, areaChoicesJSON)
 		}
 	}
 }

@@ -49,7 +49,14 @@ jobs:
       - name: Validate scripts
         shell: bash
         run: |
-          bash -n scripts/download-model.sh scripts/model-config.sh
+          bash -n \
+            scripts/download-model.sh \
+            scripts/model-config.sh \
+            scripts/install-hugo.sh \
+            scripts/assemble-site.sh
           scripts/model-config.sh nemotron >/dev/null
           scripts/model-config.sh lfm25 >/dev/null
           scripts/model-config.sh laya >/dev/null
+      - name: Build Hugo fixture
+        shell: bash
+        run: make site-test

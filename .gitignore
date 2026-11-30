@@ -7,3 +7,8 @@ models/
 mcp.json
 /laya-cli/laya
 /laya-cli/models/
+/site/content/updates/
+/site/data/taxonomy.json
+/site/public/
+/site/resources/
+/site/.hugo_build.lock

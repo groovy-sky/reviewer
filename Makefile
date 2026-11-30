@@ -1,4 +1,5 @@
-.PHONY: build build-laya model build-model model-laya up up-laya down doctor test verify
+.PHONY: build build-laya model build-model model-laya up up-laya down doctor test verify \
+	site-hugo site-content site site-serve site-test
 
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
@@ -6,6 +7,7 @@ SHELL := /bin/bash
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MODEL ?= $(if $(REVIEWER_MODEL),$(REVIEWER_MODEL),nemotron)
+HUGO_BIN ?= .reviewer/hugo/hugo
 
 export REVIEWER_MODEL REVIEWER_MODEL_IMAGE REVIEWER_LLM_URL REVIEWER_LLM_MODEL
 export REVIEWER_LLM_API_KEY REVIEWER_LAYA_IMAGE LLAMA_CPP_IMAGE
@@ -62,6 +64,33 @@ up-laya: model-laya
 down:
 	docker compose --profile laya down
 
+site-hugo:
+	bash scripts/install-hugo.sh .reviewer/hugo >/dev/null
+
+site-content:
+	bash scripts/assemble-site.sh
+
+site: site-hugo site-content
+	$(HUGO_BIN) --source site --cleanDestinationDir --gc --minify
+
+site-serve: site-hugo site-content
+	$(HUGO_BIN) server --source site --disableFastRender
+
+site-test: site-hugo
+	@set -euo pipefail; \
+		trap 'rm -rf site/content/updates site/data/taxonomy.json site/public site/resources site/.hugo_build.lock' EXIT; \
+		go run ./cmd/build-site-content \
+			--site-root site \
+			--source "rss/fixture=$(CURDIR)/testdata/site/rss/fixture"; \
+		$(HUGO_BIN) --source site --cleanDestinationDir --gc --minify; \
+		test "$$(find site/public -name '*.html' | wc -l)" -eq 1; \
+		grep -q 'Regional deployment' site/public/index.html; \
+		grep -q 'Legacy API retirement' site/public/index.html; \
+		grep -q 'Platform overview' site/public/index.html; \
+		grep -q -- '--state-light:#' site/public/index.html; \
+		grep -q '/rssreviewer/css/' site/public/index.html; \
+		grep -q '/rssreviewer/js/' site/public/index.html
+
 doctor: build
 	@source ./scripts/model-config.sh; \
 	load_reviewer_model_config "$(MODEL)"; \
@@ -72,7 +101,7 @@ test:
 	go test -race ./...
 	cd laya-cli && go test -race ./...
 
-verify: test
+verify: test site-test
 	go mod tidy
 	git diff --exit-code -- go.mod go.sum
 	go vet ./...
@@ -86,3 +115,4 @@ verify: test
 	./scripts/model-config.sh nemotron >/dev/null
 	./scripts/model-config.sh lfm25 >/dev/null
 	./scripts/model-config.sh laya >/dev/null
+	bash -n scripts/install-hugo.sh scripts/assemble-site.sh

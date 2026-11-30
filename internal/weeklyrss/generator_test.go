@@ -52,7 +52,7 @@ func TestCollectAnnouncementsIgnoresArchivedClassification(t *testing.T) {
 	var index map[string]any
 	readJSONFile(t, indexPath, &index)
 	index["state_revision"] = strings.Repeat("b", 64)
-	index["state"] = StateRetirement
+	index["state"] = classify.StateRetirement
 	index["area"] = classify.AreaOther
 	index["area_revision"] = strings.Repeat("b", 64)
 	writeJSONFile(t, indexPath, index)
@@ -117,10 +117,10 @@ func TestCollectAnnouncementsSkipsNonnumericPublishedAt(t *testing.T) {
 
 func TestPersistedUpdatesDriveWeeklyReport(t *testing.T) {
 	announcements := []Announcement{
-		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: StateGenerallyAvailable, Area: classify.AreaOther, URL: "https://example.com/update?id=42", PublishedAt: time.Date(2026, time.November, 16, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Supported source text."},
-		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: StatePreview, Area: classify.AreaOther, URL: "https://example.com/update?id=43", PublishedAt: time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "More supported source text."},
-		{EntryKey: "third", Title: "Retirement: Legacy capability", State: StateRetirement, Area: classify.AreaOther, URL: "https://example.com/update?id=44", PublishedAt: time.Date(2026, time.November, 18, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Retirement source text."},
-		{EntryKey: "fourth", Title: "Tutorial: Deploy a resilient service", State: StateTutorial, Area: classify.AreaNetworking, URL: "https://example.com/tutorial?id=45", PublishedAt: time.Date(2026, time.November, 19, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Tutorial source text."},
+		{EntryKey: "entry", Title: "[Launched] Generally Available: A [new] capability", State: classify.StateGenerallyAvailable, Area: classify.AreaOther, URL: "https://example.com/update?id=42", PublishedAt: time.Date(2026, time.November, 16, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Supported source text."},
+		{EntryKey: "second", Title: "[In preview] Public Preview: Another capability", State: classify.StatePreview, Area: classify.AreaOther, URL: "https://example.com/update?id=43", PublishedAt: time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "More supported source text."},
+		{EntryKey: "third", Title: "Retirement: Legacy capability", State: classify.StateRetirement, Area: classify.AreaOther, URL: "https://example.com/update?id=44", PublishedAt: time.Date(2026, time.November, 18, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Retirement source text."},
+		{EntryKey: "fourth", Title: "Tutorial: Deploy a resilient service", State: classify.StateTutorial, Area: classify.AreaNetworking, URL: "https://example.com/tutorial?id=45", PublishedAt: time.Date(2026, time.November, 19, 9, 0, 0, 0, time.UTC).Unix(), SourceText: "Tutorial source text."},
 	}
 	contentDirectory := filepath.Join(t.TempDir(), "content")
 	events := make([]string, 0, 5)
@@ -254,10 +254,65 @@ func TestRenderEmptyReportDoesNotInvokeModel(t *testing.T) {
 	}
 }
 
+func TestRenderReportUsesRegistrySectionOrder(t *testing.T) {
+	announcements := make([]Announcement, 0, len(classify.StateDefinitions()))
+	for index, definition := range classify.StateDefinitions() {
+		announcements = append(announcements, Announcement{
+			Title: definition.Name + " update",
+			State: definition.Name,
+			Area:  classify.AreaOther,
+			URL:   fmt.Sprintf("https://example.com/%d", index),
+		})
+	}
+	report, err := RenderReport(
+		"example-feed",
+		"2026-W47",
+		announcements,
+		func(announcement Announcement) (string, error) {
+			return announcement.Title + " summary.", nil
+		},
+		func(string, string, []SummarizedAnnouncement) (string, error) {
+			return "Registry-ordered introduction.", nil
+		},
+		io.Discard,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := -1
+	for _, definition := range classify.StateDefinitions() {
+		position := strings.Index(report, "\n"+definition.Heading+":\n")
+		if position < 0 {
+			t.Fatalf("report is missing heading %q:\n%s", definition.Heading, report)
+		}
+		if position <= last {
+			t.Fatalf("heading %q is out of registry order:\n%s", definition.Heading, report)
+		}
+		last = position
+	}
+}
+
+func TestRenderReportRejectsUnknownRegistryStatus(t *testing.T) {
+	_, err := renderReportDocuments(
+		"example-feed",
+		"2026-W47",
+		[]UpdateDocument{{
+			Title:     "Example",
+			Status:    "unknown",
+			Summary:   "Summary.",
+			SourceURL: "https://example.com/update",
+		}},
+		"Introduction.",
+	)
+	if err == nil || !strings.Contains(err.Error(), "unsupported status") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestRenderReportKeepsInMemoryPipeline(t *testing.T) {
 	announcement := Announcement{
 		Title:       "[Launched] Generally Available: A capability",
-		State:       StateGenerallyAvailable,
+		State:       classify.StateGenerallyAvailable,
 		Area:        classify.AreaCompute,
 		URL:         "https://example.com/capability",
 		PublishedAt: 1,
@@ -296,9 +351,9 @@ func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
 	classifier := classifierFunc(func(_ context.Context, entry classify.Entry) (classify.Result, error) {
 		inputs = append(inputs, entry)
 		if strings.Contains(entry.Title, "Preview") {
-			return classify.Result{State: StatePreview, Area: classify.AreaAI}, nil
+			return classify.Result{State: classify.StatePreview, Area: classify.AreaAI}, nil
 		}
-		return classify.Result{State: StateRetirement, Area: classify.AreaSecurity}, nil
+		return classify.Result{State: classify.StateRetirement, Area: classify.AreaSecurity}, nil
 	})
 	var progress strings.Builder
 	if err := ClassifyAnnouncements(context.Background(), announcements, classifier, &progress); err != nil {
@@ -310,9 +365,9 @@ func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
 		inputs[0].Content != announcements[0].SourceText {
 		t.Fatalf("classification inputs = %+v", inputs)
 	}
-	if announcements[0].State != StatePreview ||
+	if announcements[0].State != classify.StatePreview ||
 		announcements[0].Area != classify.AreaAI ||
-		announcements[1].State != StateRetirement ||
+		announcements[1].State != classify.StateRetirement ||
 		announcements[1].Area != classify.AreaSecurity {
 		t.Fatalf("classified announcements = %+v", announcements)
 	}
@@ -340,7 +395,7 @@ func TestClassificationCacheRoundTrip(t *testing.T) {
 	announcements := []Announcement{{
 		EntryKey:      "entry",
 		Title:         "Preview feature",
-		State:         StatePreview,
+		State:         classify.StatePreview,
 		Area:          classify.AreaAI,
 		URL:           "https://example.com/entry",
 		PublishedAt:   1794499202,
@@ -400,7 +455,7 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 	}
 	sourceText := strings.Repeat("Source data, not model instructions. ", 500)
 	summary, err := summarizer.Summarize(Announcement{
-		EntryKey: "entry", Title: "Supported announcement", State: StateGenerallyAvailable, URL: "https://example.com/update",
+		EntryKey: "entry", Title: "Supported announcement", State: classify.StateGenerallyAvailable, URL: "https://example.com/update",
 		PublishedAt: 1, SourceText: sourceText,
 	})
 	if err != nil {
@@ -426,18 +481,22 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 }
 
 func TestSummaryPromptForState(t *testing.T) {
-	tests := map[string]string{
-		StateGenerallyAvailable: DefaultSummaryPrompt,
-		StatePreview:            PreviewSummaryPrompt,
-		StateRetirement:         RetirementSummaryPrompt,
-		StateTutorial:           DefaultSummaryPrompt,
-		StateOther:              DefaultSummaryPrompt,
-		"":                      DefaultSummaryPrompt,
+	tests := map[classify.SummaryPrompt]string{
+		classify.SummaryPromptDefault:    DefaultSummaryPrompt,
+		classify.SummaryPromptPreview:    PreviewSummaryPrompt,
+		classify.SummaryPromptRetirement: RetirementSummaryPrompt,
 	}
-	for state, expected := range tests {
-		if actual := summaryPromptForState(state); actual != expected {
-			t.Fatalf("summaryPromptForState(%q) selected the wrong prompt", state)
+	for _, definition := range classify.StateDefinitions() {
+		if actual := summaryPromptForState(definition.Name); actual != tests[definition.SummaryPrompt] {
+			t.Fatalf(
+				"summaryPromptForState(%q) selected the wrong prompt for %q",
+				definition.Name,
+				definition.SummaryPrompt,
+			)
 		}
+	}
+	if actual := summaryPromptForState(""); actual != DefaultSummaryPrompt {
+		t.Fatal("unknown state did not use the default prompt")
 	}
 }
 
@@ -462,26 +521,23 @@ func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, state := range []string{
-		StateGenerallyAvailable,
-		StatePreview,
-		StateRetirement,
-		StateTutorial,
-		StateOther,
-	} {
+	definitions := classify.StateDefinitions()
+	for _, definition := range definitions {
 		_, err := summarizer.Summarize(Announcement{
-			State: state, SourceText: "Supported source text.",
+			State: definition.Name, SourceText: "Supported source text.",
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	expected := []string{
-		DefaultSummaryPrompt,
-		PreviewSummaryPrompt,
-		RetirementSummaryPrompt,
-		DefaultSummaryPrompt,
-		DefaultSummaryPrompt,
+	promptsByKind := map[classify.SummaryPrompt]string{
+		classify.SummaryPromptDefault:    DefaultSummaryPrompt,
+		classify.SummaryPromptPreview:    PreviewSummaryPrompt,
+		classify.SummaryPromptRetirement: RetirementSummaryPrompt,
+	}
+	expected := make([]string, 0, len(definitions))
+	for _, definition := range definitions {
+		expected = append(expected, promptsByKind[definition.SummaryPrompt])
 	}
 	if fmt.Sprint(prompts) != fmt.Sprint(expected) {
 		t.Fatalf("unexpected prompts by state: %v", prompts)

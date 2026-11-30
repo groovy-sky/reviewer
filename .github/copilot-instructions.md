@@ -21,7 +21,10 @@ metadata back into rsscollector branches.
 
 - `cmd/reviewer/`: evidence-backed single-update review CLI.
 - `cmd/generate-weekly-rss/`: weekly RSS collector and renderer. It supports
-  a two-phase classification-output/cache and summary/render flow.
+  a count/planning mode plus a two-phase classification-output/cache and
+  summary/render flow.
+- `cmd/build-site-content/`: site-content assembler for merging generated
+  `content/updates/` files and writing the shared taxonomy data.
 - `cmd/test-model/`: published model smoke-test utility.
 - `internal/cli/`: reviewer CLI orchestration and command flags.
 - `internal/config/`: review model and MCP configuration.
@@ -31,11 +34,13 @@ metadata back into rsscollector branches.
 - `internal/research/`: bounded multi-server evidence gathering.
 - `internal/llm/`: llama.cpp OpenAI-compatible request handling.
 - `internal/review/`: review prompt, rendering, and manifest generation.
-- `internal/classify/`: state and 21-category area taxonomy plus the Laya
-  subprocess adapter.
+- `internal/classify/`: ordered state and area registry plus the
+  Laya subprocess adapter.
 - `internal/weeklyrss/`: archive reader, Laya classification, temporary cache
   encoding, state-specific summary prompts, URL-keyed Hugo update persistence,
   title cleanup, grouping, and Markdown report rendering.
+- `internal/sitecontent/`: deterministic merge of per-feed Hugo updates and
+  generation of Hugo site data.
 - `internal/modeltest/`: model image validation helpers.
 - `laya-cli/`: standalone nested Go module and Docker image source for the
   llama.cpp `/v1/systemone` client. Its own `go.mod`, `Dockerfile`, README,
@@ -45,14 +50,23 @@ metadata back into rsscollector branches.
   repository, immutable revision, checksum, filename, image-tag, and alias
   metadata.
 - `scripts/download-model.sh`: model download helper.
+- `scripts/assemble-site.sh`: fetches reviewer `rss/*` branches and assembles
+  the generated Hugo content.
+- `scripts/install-hugo.sh`: pinned, checksum-verified Hugo installer.
 - `Dockerfile.model`: packaged review-model image.
 - `compose.yaml`: local review-model and optional Laya services.
+- `site/`: minimal Hugo site, templates, CSS, and vanilla JavaScript. Generated
+  update content, taxonomy JSON, and public output are ignored.
+- `testdata/site/`: strict source fixtures used by `site-test` to validate all
+  state groups and the Hugo templates without RSS network access.
 - `.github/workflows/weekly-rss-summaries.yml`: model-free planning plus
   parallel per-feed classification, summarization, and publication.
 - `.github/workflows/laya-image.yml`: reviewer-owned Laya image publication as
   `ghcr.io/<owner>/reviewer-laya`.
 - `.github/workflows/publish-models.yml`: Nemotron/LFM2.5 model images.
 - `.github/workflows/ci.yml`: both the main module and nested Laya module checks.
+- `.github/workflows/site.yml`: daily, post-summary, and manual Hugo build and
+  GitHub Pages deployment.
 
 ## Weekly RSS ownership and data flow
 
@@ -73,21 +87,21 @@ metadata back into rsscollector branches.
    Require an explicit successful status and local image inspection before
    stopping Laya and starting Nemotron so pull failures cannot be mistaken for
    completion and the two large models are never resident at the same time.
-6. Summarize with the prompt selected by state:
-   - `Generally Available`, `Tutorial`, and `Other`: default prompt.
-   - `Preview`: preview prompt.
-   - `Retirement`: retirement prompt.
+6. Summarize with the prompt kind selected by the state registry.
 7. Deduplicate normalized source URLs and persist one Hugo update document per
    URL as `content/updates/<source-url-sha256>.md`. Front matter records the
    publication date, summary, normalized status, classified area, source branch,
    and source URL.
 8. Reload and validate the persisted update documents, then generate the
-   introduction and group bullets in `Generally Available`, `Preview`,
-   `Retirement`, `Tutorial`, `Other` order. Remove redundant lifecycle prefixes.
+   introduction and group bullets in state-registry order. Remove redundant
+   lifecycle prefixes.
 9. Publish the update documents and `weekly/<YYYY-Www>.md` together from only
    the matrix job that owns the matching reviewer `rss/*` branch. Stage
    `content/updates` explicitly even for an empty week so stale-file deletions
    are committed.
+10. The site workflow fetches every reviewer `rss/*` branch, merges one update
+    per source URL in deterministic branch order, writes taxonomy JSON from
+    `internal/classify/taxonomy.go`, and builds one Hugo home page.
 
 Model-derived classification belongs in reviewer-generated content, where the
 `status` and tag fields are part of the public update schema. It must never be
@@ -101,20 +115,46 @@ matrix job fails the workflow.
 
 ## Classification invariants
 
-- Valid states are `Generally Available`, `Preview`, `Retirement`, `Tutorial`,
-  and `Other`.
-- Area selection must use the taxonomy defined in `internal/classify/laya.go`.
+- `internal/classify/taxonomy.go` is the only source of truth for state names,
+  slugs, headings, descriptions, summary-prompt routing, display order,
+  website fill colors, and area descriptions.
 - Laya output is an allowlisted label; reject unsupported values explicitly.
 - Classify the same semantic fields formerly used by rsscollector: title,
   summary, and full source content, with the stable 4,096-byte input limit.
 - A failure must stop report generation rather than manufacture a state or area.
+
+## Site invariants
+
+- `content/updates/<url-hash>.md` files on feed branches remain the source
+  records. `site/content/updates/` and `site/data/taxonomy.json` are generated
+  at build time and must stay ignored.
+- Merge update files by URL filename. Keep the alphabetically first branch's
+  scalar fields on conflict, warn about every differing field, and union the
+  feed tags deterministically.
+- The home page is the only rendered page. Generated update pages and the
+  updates section use Hugo `build` options to remain listable without
+  rendering their own HTML.
+- State headings, slugs, order, and fill colors must come from the generated
+  taxonomy data; do not duplicate them in templates, CSS, or JavaScript.
+  `home.html` emits the light and dark fill of every state as CSS custom
+  properties keyed by `data-status`.
+- An update is one sticker: the title is the only visible text, the whole
+  sticker links to `source_url`, and the summary popover appears on hover or
+  keyboard focus. The popover must work without JavaScript; the script only
+  keeps it inside the viewport. On touch screens the detail is shown inline.
+- Status must never be conveyed by color alone: keep the text in the status
+  group heading, the legend for tag and month grouping, and the popover.
+- The script reads tags from each sticker's `data-tags` JSON attribute.
+- Keep filtering and grouping in vanilla JavaScript and preserve the
+  server-rendered status groups for no-JavaScript readers.
 
 ## Prompts and output
 
 Keep the summary and introduction system prompts in
 `internal/weeklyrss/generator.go`. Prompt text, state routing, title cleanup,
 Hugo front matter, URL hashing, and section order are behavior and require
-tests.
+tests. State routing and section order must come from
+`internal/classify/taxonomy.go`; do not duplicate the state or area list.
 
 Do not split every colon from an update title. Only remove a colon-delimited
 prefix when the text before the colon is a recognized lifecycle/announcement
@@ -158,7 +198,12 @@ go vet ./...
 go test -race ./...
 docker compose config --quiet
 docker compose --profile laya config --quiet
-bash -n scripts/download-model.sh scripts/model-config.sh
+bash -n \
+  scripts/download-model.sh \
+  scripts/model-config.sh \
+  scripts/install-hugo.sh \
+  scripts/assemble-site.sh
+make site-test
 ```
 
 Also verify the nested module:
@@ -173,4 +218,5 @@ CGO_ENABLED=0 go build -trimpath -o laya ./cmd/laya
 ```
 
 For CLI or workflow changes, validate the relevant GitHub Actions YAML. Do not
-commit generated `laya`/review binaries or downloaded model files.
+commit generated `laya`/review binaries, downloaded model files, generated
+site content, taxonomy JSON, or Hugo output.

@@ -40,7 +40,7 @@ func TestPersistUpdateDocumentsWritesHugoFrontMatter(t *testing.T) {
 	announcement := Announcement{
 		EntryKey: "entry",
 		Title:    `Tutorial: Deploy "resilient" services`,
-		State:    StateTutorial,
+		State:    classify.StateTutorial,
 		Area:     classify.AreaApplicationPlatforms,
 		URL:      "HTTPS://Example.COM/tutorial?id=42#steps",
 		PublishedAt: time.Date(
@@ -120,11 +120,11 @@ func TestPersistUpdateDocumentsDeduplicatesByNormalizedURL(t *testing.T) {
 	published := time.Date(2026, time.November, 18, 12, 0, 0, 0, time.UTC).Unix()
 	announcements := []Announcement{
 		{
-			EntryKey: "z-older", Title: "Older", State: StateOther, Area: classify.AreaAI,
+			EntryKey: "z-older", Title: "Older", State: classify.StateOther, Area: classify.AreaAI,
 			URL: "https://example.com/update#old", PublishedAt: published - 60,
 		},
 		{
-			EntryKey: "a-newer", Title: "Newer", State: StateTutorial, Area: classify.AreaSecurity,
+			EntryKey: "a-newer", Title: "Newer", State: classify.StateTutorial, Area: classify.AreaSecurity,
 			URL: "HTTPS://EXAMPLE.COM/update#new", PublishedAt: published,
 		},
 	}
@@ -154,6 +154,25 @@ func TestPersistUpdateDocumentsDeduplicatesByNormalizedURL(t *testing.T) {
 		documents[0].Status != "tutorial" ||
 		documents[0].Tags[0] != classify.AreaSecurity {
 		t.Fatalf("documents = %+v", documents)
+	}
+}
+
+func TestStatusRoutingUsesStateRegistry(t *testing.T) {
+	for _, definition := range classify.StateDefinitions() {
+		status, err := statusForState(definition.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != definition.Slug {
+			t.Fatalf("statusForState(%q) = %q, want %q", definition.Name, status, definition.Slug)
+		}
+		heading, ok := classify.StateDefinitionForSlug(status)
+		if !ok || heading.Heading != definition.Heading {
+			t.Fatalf("slug %q did not resolve to %+v", status, definition)
+		}
+	}
+	if _, err := statusForState(""); err == nil {
+		t.Fatal("empty state unexpectedly resolved")
 	}
 }
 
@@ -303,11 +322,30 @@ source_url: https://example.com/update
 	}
 }
 
+func TestLoadAllUpdateDocumentsRejectsUnsupportedPath(t *testing.T) {
+	contentDirectory := t.TempDir()
+	root := filepath.Join(contentDirectory, updateDirectoryName)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(root, "_index.md"),
+		[]byte("unexpected"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadAllUpdateDocuments(contentDirectory, "rss/feed")
+	if err == nil || !strings.Contains(err.Error(), "SHA-256 Markdown filename") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func updateAnnouncement(entryKey, sourceURL string, published time.Time) Announcement {
 	return Announcement{
 		EntryKey:    entryKey,
 		Title:       entryKey,
-		State:       StateOther,
+		State:       classify.StateOther,
 		Area:        classify.AreaOther,
 		URL:         sourceURL,
 		PublishedAt: published.Unix(),

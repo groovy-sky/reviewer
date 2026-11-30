@@ -24,7 +24,7 @@ func TestRunPersistsUpdateFilesBeforeRenderingReport(t *testing.T) {
 	announcement := weeklyrss.Announcement{
 		EntryKey: "entry",
 		Title:    "Tutorial: Configure a resilient service",
-		State:    weeklyrss.StateTutorial,
+		State:    classify.StateTutorial,
 		Area:     classify.AreaApplicationPlatforms,
 		URL:      "https://example.com/tutorial?id=42",
 		PublishedAt: time.Date(

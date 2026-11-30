@@ -1,0 +1,10 @@
+baseURL = "https://groovy-sky.github.io/rssreviewer/"
+locale = "en"
+title = "Product updates"
+disableKinds = ["taxonomy", "term", "rss", "sitemap", "robotsTXT"]
+
+[taxonomies]
+tag = "tags"
+
+[minify]
+minifyOutput = true

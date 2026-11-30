@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A weekly archive of concise Microsoft technical updates.">
+  <title>{{ .Site.Title }}</title>
+  <script>
+    (function () {
+      document.documentElement.classList.add("js");
+      try {
+        var theme = localStorage.getItem("reviewer-theme");
+        if (theme === "light" || theme === "dark") {
+          document.documentElement.dataset.theme = theme;
+        }
+      } catch (_) {}
+    }());
+  </script>
+  {{ $css := resources.Get "css/site.css" | minify | fingerprint }}
+  <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
+  <style>
+    {{ range hugo.Data.taxonomy.states }}
+      [data-status="{{ .slug }}"] { --state-light: {{ .color }}; --state-dark: {{ .dark_color }}; }
+    {{ end }}
+  </style>
+</head>
+<body>
+  {{ $updates := where .Site.RegularPages "Section" "updates" }}
+  {{ $updates = sort $updates ".Date" "desc" }}
+  {{ $allTags := slice }}
+  {{ range $updates }}
+    {{ range .Params.tags }}
+      {{ $allTags = append . $allTags }}
+    {{ end }}
+  {{ end }}
+  {{ $allTags = uniq $allTags | sort }}
+  {{ $areaTags := slice }}
+  {{ range hugo.Data.taxonomy.areas }}
+    {{ $areaTags = append .name $areaTags }}
+  {{ end }}
+
+  <header id="toolbar" class="toolbar">
+    <h1>{{ .Site.Title }}</h1>
+    <div class="toolbar-controls">
+      <details id="tag-menu" class="tag-menu">
+        <summary>Tags<span id="tag-count" class="tag-count"></span></summary>
+        <div id="tag-options" class="tag-options"></div>
+      </details>
+      <label class="group-control" for="group-by">
+        Group
+        <select id="group-by">
+          <option value="status">Status</option>
+          <option value="tag">Tag</option>
+          <option value="month">Month</option>
+        </select>
+      </label>
+    </div>
+    <p id="result-count" class="result-count" aria-live="polite">
+      {{ len $updates }} {{ if eq (len $updates) 1 }}update{{ else }}updates{{ end }}
+    </p>
+    <ul id="legend" class="legend" aria-label="Status colors" hidden>
+      {{ range hugo.Data.taxonomy.states }}
+        <li data-status="{{ .slug }}"><span class="swatch" aria-hidden="true"></span>{{ .heading }}</li>
+      {{ end }}
+    </ul>
+    <div class="theme-toggle" role="group" aria-label="Theme">
+      <button type="button" data-theme-choice="light" aria-pressed="false" aria-label="Light theme" title="Light theme">&#x2600;&#xFE0E;</button>
+      <button type="button" data-theme-choice="dark" aria-pressed="false" aria-label="Dark theme" title="Dark theme">&#x23FE;</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="active-filters" class="active-filters" hidden>
+      <div id="selected-tags" class="selected-tags" aria-live="polite"></div>
+      <button id="clear-filters" type="button" class="text-button">Clear filters</button>
+    </div>
+
+    <div id="empty-results" class="empty-results" hidden>
+      No updates match the selected tags.
+    </div>
+
+    <div id="updates">
+      {{ range hugo.Data.taxonomy.states }}
+        {{ $state := . }}
+        {{ $stateUpdates := where $updates ".Params.status" $state.slug }}
+        {{ if gt (len $stateUpdates) 0 }}
+          <section class="update-group" data-group-key="{{ $state.slug }}" data-status="{{ $state.slug }}">
+            <h2>
+              <span class="swatch" aria-hidden="true"></span>{{ $state.heading }}
+              <span class="group-count">{{ len $stateUpdates }}</span>
+            </h2>
+            <div class="group-items">
+              {{ range $stateUpdates }}
+                {{ partial "update.html" . }}
+              {{ end }}
+            </div>
+          </section>
+        {{ end }}
+      {{ end }}
+    </div>
+
+    <noscript>
+      <p class="noscript-note">All updates are shown. Enable JavaScript to filter or regroup them.</p>
+    </noscript>
+  </main>
+
+  <footer>
+    <p>Generated from source-linked feed archives.</p>
+  </footer>
+
+  <script id="taxonomy-data" type="application/json">{{ hugo.Data.taxonomy | jsonify | safeJS }}</script>
+  <script id="tag-data" type="application/json">{{ dict "all" $allTags "areas" $areaTags | jsonify | safeJS }}</script>
+  {{ $js := resources.Get "js/updates.js" | minify | fingerprint }}
+  <script src="{{ $js.RelPermalink }}" integrity="{{ $js.Data.Integrity }}"></script>
+</body>
+</html>

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/groovy-sky/reviewer/internal/classify"
 	"gopkg.in/yaml.v3"
 )
 
@@ -159,15 +160,7 @@ func LoadUpdateDocuments(contentDirectory, week, branch string) ([]UpdateDocumen
 	if err != nil {
 		return nil, err
 	}
-	contentDirectory, err = validateContentDirectory(contentDirectory)
-	if err != nil {
-		return nil, err
-	}
-	branch, err = validateBranchTag(branch)
-	if err != nil {
-		return nil, err
-	}
-	documents, err := readUpdateDocuments(contentDirectory, branch)
+	documents, err := LoadAllUpdateDocuments(contentDirectory, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -182,19 +175,35 @@ func LoadUpdateDocuments(contentDirectory, week, branch string) ([]UpdateDocumen
 			selected = append(selected, document)
 		}
 	}
-	sort.Slice(selected, func(left, right int) bool {
-		leftTime, _ := selected[left].publishedAt()
-		rightTime, _ := selected[right].publishedAt()
+	return selected, nil
+}
+
+func LoadAllUpdateDocuments(contentDirectory, branch string) ([]UpdateDocument, error) {
+	contentDirectory, err := validateContentDirectory(contentDirectory)
+	if err != nil {
+		return nil, err
+	}
+	branch, err = validateBranchTag(branch)
+	if err != nil {
+		return nil, err
+	}
+	documents, err := readUpdateDocuments(contentDirectory, branch)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(documents, func(left, right int) bool {
+		leftTime, _ := documents[left].publishedAt()
+		rightTime, _ := documents[right].publishedAt()
 		switch {
 		case !leftTime.Equal(rightTime):
 			return leftTime.Before(rightTime)
-		case selected[left].Title != selected[right].Title:
-			return selected[left].Title < selected[right].Title
+		case documents[left].Title != documents[right].Title:
+			return documents[left].Title < documents[right].Title
 		default:
-			return selected[left].SourceURL < selected[right].SourceURL
+			return documents[left].SourceURL < documents[right].SourceURL
 		}
 	})
-	return selected, nil
+	return documents, nil
 }
 
 func newUpdateDocument(announcement Announcement, summary, branch string) (UpdateDocument, error) {
@@ -297,7 +306,12 @@ func readUpdateDocuments(contentDirectory, branch string) ([]UpdateDocument, err
 	documents := make([]UpdateDocument, 0, len(entries))
 	for _, entry := range entries {
 		if !updateFilenamePattern.MatchString(entry.Name()) {
-			continue
+			return nil, &InputError{
+				Message: fmt.Sprintf(
+					"update path %q is not a SHA-256 Markdown filename",
+					filepath.Join(root, entry.Name()),
+				),
+			}
 		}
 		path := filepath.Join(root, entry.Name())
 		info, err := os.Lstat(path)
@@ -430,8 +444,7 @@ func validateUpdateDocument(document UpdateDocument, branch, filename string) er
 	if _, err := document.publishedAt(); err != nil {
 		return err
 	}
-	heading, ok := statusHeadings[document.Status]
-	if !ok || heading == "" {
+	if _, ok := classify.StateDefinitionForSlug(document.Status); !ok {
 		return fmt.Errorf("status %q is unsupported", document.Status)
 	}
 	if len(document.Tags) != 2 {
@@ -491,20 +504,11 @@ func validateContentDirectory(contentDirectory string) (string, error) {
 }
 
 func statusForState(state string) (string, error) {
-	switch state {
-	case StateGenerallyAvailable:
-		return "ga", nil
-	case StatePreview:
-		return "preview", nil
-	case StateRetirement:
-		return "retirement", nil
-	case StateTutorial:
-		return "tutorial", nil
-	case StateOther:
-		return "other", nil
-	default:
+	definition, ok := classify.StateDefinitionFor(state)
+	if !ok {
 		return "", fmt.Errorf("state %q has no Hugo status", state)
 	}
+	return definition.Slug, nil
 }
 
 func sortAnnouncements(announcements []Announcement) {

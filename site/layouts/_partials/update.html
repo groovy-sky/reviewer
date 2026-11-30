@@ -1,0 +1,24 @@
+{{ $state := index (where hugo.Data.taxonomy.states "slug" .Params.status) 0 }}
+{{ $tags := .Params.tags }}
+<article
+  class="update"
+  data-status="{{ .Params.status }}"
+  data-date="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}"
+  data-month="{{ .Date.Format "2006-01" }}"
+  data-tags="{{ $tags | jsonify }}"
+>
+  <a class="update-link" href="{{ .Params.source_url }}" target="_blank" rel="noopener noreferrer">
+    <h3>{{ .Title }}</h3>
+  </a>
+  <div class="update-detail">
+    <p class="update-meta">
+      <strong>{{ $state.heading }}</strong>
+      <span>{{ index $tags 0 }}</span>
+      <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "2 Jan 2006" }}</time>
+    </p>
+    <p class="summary">{{ .Params.summary }}</p>
+    {{ with after 1 $tags }}
+      <p class="update-feeds">{{ delimit . ", " }}</p>
+    {{ end }}
+  </div>
+</article>

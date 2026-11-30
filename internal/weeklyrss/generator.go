@@ -22,12 +22,6 @@ import (
 )
 
 const (
-	StateGenerallyAvailable = classify.StateGenerallyAvailable
-	StatePreview            = classify.StatePreview
-	StateRetirement         = classify.StateRetirement
-	StateTutorial           = classify.StateTutorial
-	StateOther              = classify.StateOther
-
 	DefaultSummaryPrompt = `Summarize the supplied announcement in concise, neutral prose. Return only the summary.
 
 Explain the main change and its defining capability: what changed and what it enables. Include release status when explicitly stated; do not assume general availability when status is absent.
@@ -82,19 +76,11 @@ Aim for one sentence of no more than 30 words. Stop once the useful overview is 
 )
 
 var (
-	revisionName     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	weekName         = regexp.MustCompile(`^(\d{4})-W(\d{2})$`)
-	integerName      = regexp.MustCompile(`^-?\d+$`)
-	summaryLabel     = regexp.MustCompile(`(?i)^(?:summary\s*:\s*|[-*]\s+)`)
-	lifecycleBracket = regexp.MustCompile(`^\[[^]]+\]`)
-	statusOrder      = []string{"ga", "preview", "retirement", "tutorial", "other"}
-	statusHeadings   = map[string]string{
-		"ga":         "Generally Available",
-		"preview":    "Preview",
-		"retirement": "Retirement",
-		"tutorial":   "Tutorial",
-		"other":      "Other",
-	}
+	revisionName            = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	weekName                = regexp.MustCompile(`^(\d{4})-W(\d{2})$`)
+	integerName             = regexp.MustCompile(`^-?\d+$`)
+	summaryLabel            = regexp.MustCompile(`(?i)^(?:summary\s*:\s*|[-*]\s+)`)
+	lifecycleBracket        = regexp.MustCompile(`^\[[^]]+\]`)
 	lifecycleStatusPrefixes = []string{
 		"generally available",
 		"general availability",
@@ -640,19 +626,23 @@ func renderReportDocuments(
 		"",
 		markdownText(introduction),
 	}
-	grouped := make(map[string][]UpdateDocument, len(statusOrder))
+	stateDefinitions := classify.StateDefinitions()
+	grouped := make(map[string][]UpdateDocument, len(stateDefinitions))
 	for _, update := range updates {
+		if _, ok := classify.StateDefinitionForSlug(update.Status); !ok {
+			return "", fmt.Errorf("update %s has unsupported status %q", update.SourceURL, update.Status)
+		}
 		grouped[update.Status] = append(
 			grouped[update.Status],
 			update,
 		)
 	}
-	for _, status := range statusOrder {
-		group := grouped[status]
+	for _, definition := range stateDefinitions {
+		group := grouped[definition.Slug]
 		if len(group) == 0 {
 			continue
 		}
-		lines = append(lines, "", statusHeadings[status]+":", "")
+		lines = append(lines, "", definition.Heading+":", "")
 		for _, update := range group {
 			announcementURL, err := markdownURL(update.SourceURL)
 			if err != nil {
@@ -836,10 +826,14 @@ func (s *LLMSummarizer) Summarize(announcement Announcement) (string, error) {
 }
 
 func summaryPromptForState(state string) string {
-	switch state {
-	case StatePreview:
+	definition, ok := classify.StateDefinitionFor(state)
+	if !ok {
+		return DefaultSummaryPrompt
+	}
+	switch definition.SummaryPrompt {
+	case classify.SummaryPromptPreview:
 		return PreviewSummaryPrompt
-	case StateRetirement:
+	case classify.SummaryPromptRetirement:
 		return RetirementSummaryPrompt
 	default:
 		return DefaultSummaryPrompt

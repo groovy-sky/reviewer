@@ -208,7 +208,8 @@ This runs race-enabled tests and vet checks for both Go modules, checks that
 checks the model scripts and presets. Tests use in-process fake MCP and
 llama.cpp servers. The `Publish model images` workflow downloads and packages
 the large models separately after verifying their pinned revisions and
-checksums.
+checksums. Verification also builds the Hugo fixture site with a pinned,
+checksum-verified Hugo binary.
 
 ## Weekly RSS summaries
 
@@ -233,10 +234,12 @@ Each selected announcement is summarized independently by the published
 Nemotron model using only its announcement content. Before summarization, the
 Go `generate-weekly-rss` command runs the repository's Laya CLI over every
 selected announcement to determine state and area. It ignores any legacy
-classification fields in the RSS archive. The classified state is one of
-`Generally Available`, `Preview`, `Retirement`, `Tutorial`, or `Other`, and
-selects the preview, retirement, or default summary prompt. Per-announcement
-content is not truncated.
+classification fields in the RSS archive. The classified state selects the
+preview, retirement, or default summary prompt. State names, front-matter slugs,
+display headings, prompt routing, and section order come from the ordered
+registry in
+[`internal/classify/taxonomy.go`](internal/classify/taxonomy.go).
+Per-announcement content is not truncated.
 
 The normalized source URL is the update identity. Repeated URLs are
 deduplicated before model calls, and each unique update is stored as
@@ -256,8 +259,8 @@ source_url: https://example.com/regional-deployment
 ---
 ```
 
-`status` is `ga`, `preview`, `retirement`, `tutorial`, or `other`. The first tag
-is the classified area and the second is the source branch. The filename is
+The `status` slug is defined by the state registry. The first tag is the
+classified area and the second is the source branch. The filename is
 the full lowercase SHA-256 of the normalized `source_url`; fragments are not
 part of the identity, while the path and query string are preserved. The same
 URL therefore has the same filename on every run and can be merged without
@@ -267,33 +270,12 @@ After the update documents are written, the generator reloads and validates
 those files before creating the weekly report. A second model pass uses all
 completed titles and summaries to write a neutral introduction. The aggregate
 introduction input is compacted as needed so every selected update remains
-represented within the configured source limit. The report groups updates into
-`Generally Available`, `Preview`, `Retirement`, `Tutorial`, and `Other`
-sections, and removes matching lifecycle prefixes from link titles. State and
-area labels are written only to reviewer-owned generated update content, never
-back to the rsscollector source archive. The area taxonomy is:
-
-- `AI`
-- `Data Analytics`
-- `Databases`
-- `Compute`
-- `Networking`
-- `Storage`
-- `Security`
-- `Identity`
-- `DevOps`
-- `Application Platforms`
-- `Integration`
-- `Business Applications`
-- `Collaboration`
-- `Digital Workspaces`
-- `Operations`
-- `Governance`
-- `Compliance`
-- `Migration`
-- `Hybrid Cloud`
-- `IoT`
-- `Other`
+represented within the configured source limit. The report groups updates in
+registry order and removes matching lifecycle prefixes from link titles. State
+and area labels are written only to
+reviewer-owned generated update content, never back to the rsscollector source
+archive. The ordered area definitions and their classifier descriptions are in
+[`internal/classify/taxonomy.go`](internal/classify/taxonomy.go).
 
 Each non-empty feed job stores its state and area classifications in a
 temporary cache. It starts pulling the published Nemotron image before setting
@@ -341,3 +323,59 @@ go run ./cmd/generate-weekly-rss \
 
 go run ./cmd/test-model
 ```
+
+## Updates website
+
+The [Hugo site](site/) reads generated
+`content/updates/<source-url-sha256>.md` files from every reviewer `rss/*`
+branch. The build assembler deduplicates shared URLs, unions source-feed tags,
+and emits the state and area registry as `site/data/taxonomy.json`. Generated
+content and `site/public/` are ignored; only the templates, styles, scripts,
+and configuration are committed.
+
+The site has one page with:
+
+- a dense board of sticker-like notes, one per update, showing only the title
+  and filled with the color of its status;
+- the summary, status, area, date, and source feeds in a popover when a note
+  is pointed at or reached with the keyboard (shown inline on touch screens);
+- a click anywhere on a note opening the original update;
+- a one-row toolbar with a tag menu (any-match semantics, synchronized
+  removable chips) and grouping by status, tag, or publication month;
+- bookmarkable `tags` and `group` URL parameters;
+- ☀ and ⏾ theme buttons persisted in local storage; the page follows the
+  system theme until one is chosen, and again when the chosen theme matches
+  the system;
+- a complete server-rendered status view when JavaScript is unavailable.
+
+Status fill colors are the `Color` and `DarkColor` fields of each state in
+[`internal/classify/taxonomy.go`](internal/classify/taxonomy.go). Status is
+also always written out: in the group heading, in a legend when grouping by
+tag or month, and in every popover.
+
+Build the real site from the fetched reviewer `rss/*` branches:
+
+```bash
+make site
+```
+
+Use a local development server:
+
+```bash
+make site-serve
+```
+
+To run the deterministic Hugo fixture check (the pinned Hugo binary is
+downloaded if needed):
+
+```bash
+make site-test
+```
+
+Hugo `v0.171.0` is downloaded by
+[`scripts/install-hugo.sh`](scripts/install-hugo.sh) and checked against the
+pinned SHA-256 before use. [Publish updates website](.github/workflows/site.yml)
+runs daily, after `Weekly RSS summaries`, on relevant `main` pushes, and on
+manual dispatch. It publishes an artifact to GitHub Pages. Repository owners
+must select **GitHub Actions** under **Settings → Pages → Source** once before
+the first deployment.

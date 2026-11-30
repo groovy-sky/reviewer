@@ -120,9 +120,9 @@ LAYA_ADDR=127.0.0.1:18080 ./laya --raw \
 The daemon's context per slot is its `-c` value divided by `--parallel`; its
 physical batch (`-ub`) must also fit the complete request.
 
-`generate-weekly-rss --laya /path/to/laya` uses this executable to assign the
-fixed states `Generally Available`, `Preview`, `Retirement`, `Tutorial`, or
-`Other` and to select an area from the reviewer's product taxonomy. Each
+`generate-weekly-rss --laya /path/to/laya` uses this executable to assign a
+state and area from the ordered registry in
+[`internal/classify/taxonomy.go`](../internal/classify/taxonomy.go). Each
 parallel weekly feed job starts one warm daemon and reuses it for that feed's
 selected entries, so the Q8 model is loaded only once per job.
 

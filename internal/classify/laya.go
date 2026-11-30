@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -17,84 +16,6 @@ const (
 	ProviderLaya  = "laya-cli"
 	maxInputBytes = 4096
 )
-
-const (
-	StateGenerallyAvailable = "Generally Available"
-	StatePreview            = "Preview"
-	StateRetirement         = "Retirement"
-	StateTutorial           = "Tutorial"
-	StateOther              = "Other"
-)
-
-const (
-	AreaAI                   = "AI"
-	AreaDataAnalytics        = "Data Analytics"
-	AreaDatabases            = "Databases"
-	AreaCompute              = "Compute"
-	AreaNetworking           = "Networking"
-	AreaStorage              = "Storage"
-	AreaSecurity             = "Security"
-	AreaIdentity             = "Identity"
-	AreaDevOps               = "DevOps"
-	AreaApplicationPlatforms = "Application Platforms"
-	AreaIntegration          = "Integration"
-	AreaBusinessApplications = "Business Applications"
-	AreaCollaboration        = "Collaboration"
-	AreaDigitalWorkspaces    = "Digital Workspaces"
-	AreaOperations           = "Operations"
-	AreaGovernance           = "Governance"
-	AreaCompliance           = "Compliance"
-	AreaMigration            = "Migration"
-	AreaHybridCloud          = "Hybrid Cloud"
-	AreaIoT                  = "IoT"
-	AreaOther                = "Other"
-)
-
-var choices = map[string]string{
-	StateGenerallyAvailable: "The update says a service or feature is generally available, launched, or ready for production use.",
-	StatePreview:            "The update says a service or feature is in public, private, limited, or beta preview.",
-	StateRetirement:         "The update announces retirement, end of support, deprecation, removal, or shutdown.",
-	StateTutorial:           "The update is a how-to guide, walkthrough, tutorial, or instructional article.",
-	StateOther:              "The update is an announcement, editorial article, or other item that is not a lifecycle status.",
-}
-
-var choicesJSON = func() string {
-	data, err := json.Marshal(choices)
-	if err != nil {
-		panic("classification choices must marshal: " + err.Error())
-	}
-	return string(data)
-}()
-
-var areaChoicesJSON = func() string {
-	data, err := json.Marshal(map[string]string{
-		AreaAI:                   "AI services, machine learning, models, copilots, or autonomous agents.",
-		AreaDataAnalytics:        "Analytics, business intelligence, data processing, or analytical platforms.",
-		AreaDatabases:            "Relational, document, graph, time-series, or other database platforms.",
-		AreaCompute:              "Virtual machines, processors, accelerators, virtualization, containers, or compute infrastructure.",
-		AreaNetworking:           "Networking, connectivity, routing, DNS, load balancing, or traffic delivery.",
-		AreaStorage:              "Object, file, block, or archival storage, backup, and recovery.",
-		AreaSecurity:             "Cybersecurity, threat protection, encryption, vulnerability management, or security operations.",
-		AreaIdentity:             "Identity, access, authentication, authorization, directories, or credentials.",
-		AreaDevOps:               "Software delivery, CI/CD, source control, infrastructure as code, or developer tooling.",
-		AreaApplicationPlatforms: "Application, web, serverless, container, Kubernetes, or runtime hosting platforms.",
-		AreaIntegration:          "Application integration, APIs, API management, messaging, eventing, or workflows.",
-		AreaBusinessApplications: "Business applications, ERP, CRM, finance, sales, or other enterprise workloads.",
-		AreaCollaboration:        "Team communication, meetings, messaging, shared work, or collaboration services.",
-		AreaDigitalWorkspaces:    "Virtual desktops, endpoint experiences, employee workspaces, or managed devices.",
-		AreaOperations:           "Cloud operations, monitoring, observability, availability, incident response, or management.",
-		AreaGovernance:           "Policy, resource governance, cost management, architecture, or cloud strategy.",
-		AreaCompliance:           "Regulatory compliance, privacy, audit, data residency, or sovereignty controls.",
-		AreaMigration:            "Cloud migration, workload discovery, transfer, modernization, or replacement planning.",
-		AreaHybridCloud:          "Hybrid cloud, multicloud, edge, or cross-environment services and management.",
-		AreaIoT:                  "Connected devices, IoT platforms, edge telemetry, or device management.",
-		AreaOther:                "The item does not fit another listed technical or business area.",
-	})
-	if err != nil {
-		panic("area choices must marshal: " + err.Error())
-	}
-	return string(data)
-}()
 
 type Entry struct {
 	Title   string
@@ -205,26 +126,4 @@ func Input(entry Entry) string {
 func InputHash(input string) string {
 	sum := sha256.Sum256([]byte(input))
 	return hex.EncodeToString(sum[:])
-}
-
-func ValidState(state string) bool {
-	switch state {
-	case StateGenerallyAvailable, StatePreview, StateRetirement, StateTutorial, StateOther:
-		return true
-	default:
-		return false
-	}
-}
-
-func ValidArea(area string) bool {
-	switch area {
-	case AreaAI, AreaDataAnalytics, AreaDatabases, AreaCompute, AreaNetworking,
-		AreaStorage, AreaSecurity, AreaIdentity, AreaDevOps, AreaApplicationPlatforms,
-		AreaIntegration, AreaBusinessApplications, AreaCollaboration,
-		AreaDigitalWorkspaces, AreaOperations, AreaGovernance, AreaCompliance,
-		AreaMigration, AreaHybridCloud, AreaIoT, AreaOther:
-		return true
-	default:
-		return false
-	}
 }
