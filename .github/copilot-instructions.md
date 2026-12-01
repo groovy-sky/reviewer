@@ -21,8 +21,8 @@ metadata back into rsscollector branches.
 
 - `cmd/reviewer/`: evidence-backed single-update review CLI.
 - `cmd/generate-weekly-rss/`: weekly RSS collector and renderer. It supports
-  a count/planning mode plus a two-phase classification-output/cache and
-  summary/render flow.
+  a count/planning mode plus a two-phase classification-output/cache,
+  Laya-confidence review, and summary/render flow.
 - `cmd/build-site-content/`: site-content assembler for merging generated
   `content/updates/` files and writing the shared taxonomy data.
 - `cmd/test-model/`: published model smoke-test utility.
@@ -80,26 +80,32 @@ metadata back into rsscollector branches.
    `area`, and `classification.json` data in the archive.
 4. A zero-count feed skips GHCR, Laya, and Nemotron and writes an empty
    classification cache. A non-empty feed uses `laya-cli` to classify title,
-   summary, and selected full text and saves the state/area cache outside the
-   source archive.
+   summary, and selected full text and saves the state, winning probability,
+   and area in a schema-version-2 cache outside the source archive.
 5. For a non-empty feed, start pulling the Nemotron image immediately after
    GHCR login so download overlaps remaining setup and Laya classification.
    Require an explicit successful status and local image inspection before
    stopping Laya and starting Nemotron so pull failures cannot be mistaken for
    completion and the two large models are never resident at the same time.
-6. Summarize with the prompt kind selected by the state registry.
-7. Deduplicate normalized source URLs and persist one Hugo update document per
+6. After Laya stops, Nemotron uses chat completions and a schema-constrained
+   JSON reply to review state decisions whose Laya probability is below the
+   default 0.50 threshold. The review input is the normalized title (at most
+   300 runes) and at most 1,200 summary characters. Invalid replies fail the
+   feed job.
+7. Summarize with the prompt kind selected by the reviewed state registry
+   value.
+8. Deduplicate normalized source URLs and persist one Hugo update document per
    URL as `content/updates/<source-url-sha256>.md`. Front matter records the
    publication date, summary, normalized status, classified area, source branch,
    and source URL.
-8. Reload and validate the persisted update documents, then generate the
+9. Reload and validate the persisted update documents, then generate the
    introduction and group bullets in state-registry order. Remove redundant
    lifecycle prefixes.
-9. Publish the update documents and `weekly/<YYYY-Www>.md` together from only
+10. Publish the update documents and `weekly/<YYYY-Www>.md` together from only
    the matrix job that owns the matching reviewer `rss/*` branch. Stage
    `content/updates` explicitly even for an empty week so stale-file deletions
    are committed.
-10. The site workflow fetches every reviewer `rss/*` branch, merges one update
+11. The site workflow fetches every reviewer `rss/*` branch, merges one update
     per source URL in deterministic branch order, writes taxonomy JSON from
     `internal/classify/taxonomy.go`, and builds one Hugo home page.
 
@@ -119,8 +125,14 @@ matrix job fails the workflow.
   slugs, headings, descriptions, summary-prompt routing, display order,
   website fill colors, and area descriptions.
 - Laya output is an allowlisted label; reject unsupported values explicitly.
+- Laya state output is JSON containing an allowlisted choice and its
+  probability; the area output remains raw. Reject zero, missing, non-finite,
+  or out-of-range confidence explicitly.
 - Classify the same semantic fields formerly used by rsscollector: title,
   summary, and full source content, with the stable 4,096-byte input limit.
+- Low-confidence state review is an independent Nemotron chat-completions
+  request. The text endpoint is not a `/v1/systemone` decision model; keep its
+  JSON schema and Go validation strict.
 - A failure must stop report generation rather than manufacture a state or area.
 
 ## Site invariants
@@ -155,10 +167,11 @@ matrix job fails the workflow.
 
 ## Prompts and output
 
-Keep the summary and introduction system prompts in
-`internal/weeklyrss/generator.go`. Prompt text, state routing, title cleanup,
-Hugo front matter, URL hashing, and section order are behavior and require
-tests. State routing and section order must come from
+Keep the summary, introduction, and state-review system prompts in
+`internal/weeklyrss/generator.go`. Prompt text, state routing, review
+threshold behavior, title cleanup, Hugo front matter, URL hashing, and section
+order are behavior and require tests. State routing, review state names and
+descriptions, and section order must come from
 `internal/classify/taxonomy.go`; do not duplicate the state or area list.
 
 Do not split every colon from an update title. Only remove a colon-delimited

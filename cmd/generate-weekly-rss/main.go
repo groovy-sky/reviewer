@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	maxTokens := 320
 	maxSourceChars := 16_000
 	timeoutSeconds := 300.0
+	stateReviewThreshold := 0.50
 	flags.StringVar(&sourceDirectory, "source-directory", "", "checked-out rss/* archive branch")
 	flags.StringVar(&week, "week", "", "ISO week in YYYY-Www format")
 	flags.StringVar(&output, "output", "", "Markdown output file")
@@ -54,6 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.IntVar(&maxTokens, "max-tokens", maxTokens, "maximum tokens generated")
 	flags.IntVar(&maxSourceChars, "max-source-chars", maxSourceChars, "maximum aggregate introduction source characters sent to the model")
 	flags.Float64Var(&timeoutSeconds, "timeout", timeoutSeconds, "per-request timeout in seconds")
+	flags.Float64Var(&stateReviewThreshold, "state-review-threshold", stateReviewThreshold, "review Laya state decisions below this probability with the LLM; 0 disables")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: generate-weekly-rss [flags]")
 		flags.PrintDefaults()
@@ -118,6 +121,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if timeoutSeconds <= 0 {
 		_, _ = fmt.Fprintln(stderr, "error: --timeout must be greater than zero")
+		return 2
+	}
+	if math.IsNaN(stateReviewThreshold) ||
+		stateReviewThreshold < 0 ||
+		stateReviewThreshold > 1 {
+		_, _ = fmt.Fprintln(stderr, "error: --state-review-threshold must be between 0 and 1")
 		return 2
 	}
 
@@ -186,6 +195,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Timeout:        time.Duration(timeoutSeconds * float64(time.Second)),
 	})
 	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if err := weeklyrss.ReviewStates(
+		context.Background(),
+		announcements,
+		stateReviewThreshold,
+		summarizer.DecideState,
+		stderr,
+	); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}

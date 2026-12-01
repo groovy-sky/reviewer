@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"strings"
 	"unicode/utf8"
@@ -24,9 +26,10 @@ type Entry struct {
 }
 
 type Result struct {
-	State       string
-	Area        string
-	InputSHA256 string
+	State           string
+	StateConfidence float64
+	Area            string
+	InputSHA256     string
 }
 
 type Classifier interface {
@@ -55,7 +58,7 @@ func (l *Laya) Classify(ctx context.Context, entry Entry) (Result, error) {
 		return Result{}, errors.New("classification input is empty")
 	}
 
-	state, err := l.selectChoice(ctx, choicesJSON, input, ValidState, "state")
+	state, confidence, err := l.selectState(ctx, input)
 	if err != nil {
 		return Result{}, err
 	}
@@ -63,7 +66,40 @@ func (l *Laya) Classify(ctx context.Context, entry Entry) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{State: state, Area: area, InputSHA256: InputHash(input)}, nil
+	return Result{
+		State:           state,
+		StateConfidence: confidence,
+		Area:            area,
+		InputSHA256:     InputHash(input),
+	}, nil
+}
+
+func (l *Laya) selectState(ctx context.Context, input string) (string, float64, error) {
+	output, err := l.run(ctx, []string{choicesJSON, input}, "state")
+	if err != nil {
+		return "", 0, err
+	}
+	var decision struct {
+		Choice        string             `json:"choice"`
+		Probabilities map[string]float64 `json:"probabilities"`
+	}
+	if err := json.Unmarshal([]byte(output), &decision); err != nil {
+		return "", 0, fmt.Errorf("laya-cli returned invalid state JSON: %w", err)
+	}
+	choice := strings.TrimSpace(decision.Choice)
+	if !ValidState(choice) {
+		return "", 0, fmt.Errorf("laya-cli returned invalid state %q", choice)
+	}
+	confidence, ok := decision.Probabilities[choice]
+	if !ok || math.IsNaN(confidence) || math.IsInf(confidence, 0) ||
+		confidence <= 0 || confidence > 1 {
+		return "", 0, fmt.Errorf(
+			"laya-cli returned invalid confidence for state %q: %v",
+			choice,
+			confidence,
+		)
+	}
+	return choice, confidence, nil
 }
 
 func (l *Laya) selectChoice(
@@ -72,12 +108,22 @@ func (l *Laya) selectChoice(
 	valid func(string) bool,
 	field string,
 ) (string, error) {
+	choice, err := l.run(ctx, []string{"--raw", choicesJSON, input}, field)
+	if err != nil {
+		return "", err
+	}
+	choice = strings.TrimSpace(choice)
+	if !valid(choice) {
+		return "", fmt.Errorf("laya-cli returned invalid %s %q", field, choice)
+	}
+	return choice, nil
+}
+
+func (l *Laya) run(ctx context.Context, arguments []string, field string) (string, error) {
 	command := exec.CommandContext(
 		ctx,
 		l.executable,
-		"--raw",
-		choicesJSON,
-		input,
+		arguments...,
 	)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -92,12 +138,7 @@ func (l *Laya) selectChoice(
 		}
 		return "", fmt.Errorf("run laya-cli for %s: %w: %s", field, err, message)
 	}
-
-	choice := strings.TrimSpace(stdout.String())
-	if !valid(choice) {
-		return "", fmt.Errorf("laya-cli returned invalid %s %q", field, choice)
-	}
-	return choice, nil
+	return stdout.String(), nil
 }
 
 func Input(entry Entry) string {

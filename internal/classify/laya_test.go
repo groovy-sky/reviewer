@@ -19,10 +19,11 @@ func TestLayaClassifyUsesFixedStatesAndStableInput(t *testing.T) {
 	executable := filepath.Join(dir, "laya")
 	script := `#!/bin/sh
 printf '%s\n' "$@" >> "$LAYA_TEST_ARGUMENTS"
-case "$2" in
-  *Networking*) printf 'Networking\n' ;;
-  *) printf 'Preview\n' ;;
-esac
+if [ "$1" = "--raw" ]; then
+  printf 'Networking\n'
+else
+  printf '{"choice":"Preview","probabilities":{"Preview":0.73}}\n'
+fi
 `
 	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -41,7 +42,8 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.State != StatePreview || result.Area != AreaNetworking ||
+	if result.State != StatePreview || result.StateConfidence != 0.73 ||
+		result.Area != AreaNetworking ||
 		result.InputSHA256 != InputHash(Input(entry)) {
 		t.Fatalf("result = %+v", result)
 	}
@@ -49,7 +51,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := "--raw\n" + choicesJSON + "\n" + Input(entry) + "\n" +
+	wantArgs := choicesJSON + "\n" + Input(entry) + "\n" +
 		"--raw\n" + areaChoicesJSON + "\n" + Input(entry) + "\n"
 	if string(args) != wantArgs {
 		t.Fatalf("arguments = %q", args)
@@ -80,7 +82,11 @@ func TestLayaClassifyRejectsUnexpectedOutput(t *testing.T) {
 	}
 
 	executable := filepath.Join(t.TempDir(), "laya")
-	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf 'Launched\\n'\n"), 0o755); err != nil {
+	if err := os.WriteFile(
+		executable,
+		[]byte("#!/bin/sh\nprintf '{\"choice\":\"Launched\",\"probabilities\":{\"Launched\":0.9}}\\n'\n"),
+		0o755,
+	); err != nil {
 		t.Fatal(err)
 	}
 	classifier, err := NewLaya(executable)
@@ -93,16 +99,47 @@ func TestLayaClassifyRejectsUnexpectedOutput(t *testing.T) {
 	}
 }
 
+func TestLayaClassifyRejectsInvalidStateConfidence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test executable is a shell script")
+	}
+	for name, output := range map[string]string{
+		"missing": `{"choice":"Preview","probabilities":{}}`,
+		"zero":    `{"choice":"Preview","probabilities":{"Preview":0}}`,
+		"invalid": `{"choice":"Preview","probabilities":{"Preview":1.1}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			executable := filepath.Join(t.TempDir(), "laya")
+			if err := os.WriteFile(
+				executable,
+				[]byte("#!/bin/sh\nprintf '%s\\n' '"+output+"'\n"),
+				0o755,
+			); err != nil {
+				t.Fatal(err)
+			}
+			classifier, err := NewLaya(executable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = classifier.Classify(context.Background(), Entry{Title: "An update"})
+			if err == nil || !strings.Contains(err.Error(), "invalid confidence") {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestLayaClassifyRejectsUnexpectedArea(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test executable is a shell script")
 	}
 	executable := filepath.Join(t.TempDir(), "laya")
 	script := `#!/bin/sh
-case "$2" in
-  *Networking*) printf 'Unknown Area\n' ;;
-  *) printf 'Preview\n' ;;
-esac
+if [ "$1" = "--raw" ]; then
+  printf 'Unknown Area\n'
+else
+  printf '{"choice":"Preview","probabilities":{"Preview":0.73}}\n'
+fi
 `
 	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

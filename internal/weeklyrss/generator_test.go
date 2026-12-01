@@ -351,9 +351,13 @@ func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
 	classifier := classifierFunc(func(_ context.Context, entry classify.Entry) (classify.Result, error) {
 		inputs = append(inputs, entry)
 		if strings.Contains(entry.Title, "Preview") {
-			return classify.Result{State: classify.StatePreview, Area: classify.AreaAI}, nil
+			return classify.Result{
+				State: classify.StatePreview, StateConfidence: 0.82, Area: classify.AreaAI,
+			}, nil
 		}
-		return classify.Result{State: classify.StateRetirement, Area: classify.AreaSecurity}, nil
+		return classify.Result{
+			State: classify.StateRetirement, StateConfidence: 0.91, Area: classify.AreaSecurity,
+		}, nil
 	})
 	var progress strings.Builder
 	if err := ClassifyAnnouncements(context.Background(), announcements, classifier, &progress); err != nil {
@@ -366,8 +370,10 @@ func TestClassifyAnnouncementsSetsStateAndArea(t *testing.T) {
 		t.Fatalf("classification inputs = %+v", inputs)
 	}
 	if announcements[0].State != classify.StatePreview ||
+		announcements[0].StateConfidence != 0.82 ||
 		announcements[0].Area != classify.AreaAI ||
 		announcements[1].State != classify.StateRetirement ||
+		announcements[1].StateConfidence != 0.91 ||
 		announcements[1].Area != classify.AreaSecurity {
 		t.Fatalf("classified announcements = %+v", announcements)
 	}
@@ -390,17 +396,35 @@ func TestClassifyAnnouncementsRejectsClassifierFailure(t *testing.T) {
 	}
 }
 
+func TestClassifyAnnouncementsRejectsInvalidStateConfidence(t *testing.T) {
+	announcement := Announcement{
+		Title: "Example", URL: "https://example.com/example", SourceText: "Content.",
+	}
+	classifier := classifierFunc(func(context.Context, classify.Entry) (classify.Result, error) {
+		return classify.Result{
+			State: classify.StateOther,
+			Area:  classify.AreaOther,
+		}, nil
+	})
+	announcements := []Announcement{announcement}
+	err := ClassifyAnnouncements(context.Background(), announcements, classifier, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "invalid state confidence") {
+		t.Fatalf("classification error = %v", err)
+	}
+}
+
 func TestClassificationCacheRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "classifications.json")
 	announcements := []Announcement{{
-		EntryKey:      "entry",
-		Title:         "Preview feature",
-		State:         classify.StatePreview,
-		Area:          classify.AreaAI,
-		URL:           "https://example.com/entry",
-		PublishedAt:   1794499202,
-		SourceSummary: "Short source summary.",
-		SourceText:    "Full source text.",
+		EntryKey:        "entry",
+		Title:           "Preview feature",
+		State:           classify.StatePreview,
+		StateConfidence: 0.84,
+		Area:            classify.AreaAI,
+		URL:             "https://example.com/entry",
+		PublishedAt:     1794499202,
+		SourceSummary:   "Short source summary.",
+		SourceText:      "Full source text.",
 	}}
 	if err := SaveClassificationCache(
 		path,
@@ -423,10 +447,290 @@ func TestClassificationCacheRoundTrip(t *testing.T) {
 	}
 }
 
+func TestClassificationCacheRejectsOldSchemaAndInvalidConfidence(t *testing.T) {
+	base := map[string]any{
+		"schema_version": 2,
+		"feed_id":        "microsoft-azure-updates",
+		"week":           "2026-W47",
+		"announcements": []map[string]any{{
+			"entry_key":        "entry",
+			"title":            "Preview feature",
+			"state":            classify.StatePreview,
+			"state_confidence": 0.8,
+			"area":             classify.AreaAI,
+			"url":              "https://example.com/entry",
+			"published_at":     1794499202,
+			"source_text":      "Full source text.",
+		}},
+	}
+	for _, test := range []struct {
+		name   string
+		mutate func(map[string]any)
+		want   string
+	}{
+		{
+			name: "old schema",
+			mutate: func(document map[string]any) {
+				document["schema_version"] = 1
+			},
+			want: "unsupported schema version",
+		},
+		{
+			name: "missing confidence",
+			mutate: func(document map[string]any) {
+				delete(document["announcements"].([]map[string]any)[0], "state_confidence")
+			},
+			want: "invalid state confidence",
+		},
+		{
+			name: "zero confidence",
+			mutate: func(document map[string]any) {
+				document["announcements"].([]map[string]any)[0]["state_confidence"] = 0.0
+			},
+			want: "invalid state confidence",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := map[string]any{
+				"schema_version": base["schema_version"],
+				"feed_id":        base["feed_id"],
+				"week":           base["week"],
+				"announcements": []map[string]any{
+					{
+						"entry_key":        "entry",
+						"title":            "Preview feature",
+						"state":            classify.StatePreview,
+						"state_confidence": 0.8,
+						"area":             classify.AreaAI,
+						"url":              "https://example.com/entry",
+						"published_at":     1794499202,
+						"source_text":      "Full source text.",
+					},
+				},
+			}
+			test.mutate(document)
+			path := filepath.Join(t.TempDir(), "classifications.json")
+			writeJSONFile(t, path, document)
+			_, err := LoadClassificationCache(path, "2026-W47")
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 type classifierFunc func(context.Context, classify.Entry) (classify.Result, error)
 
 func (function classifierFunc) Classify(ctx context.Context, entry classify.Entry) (classify.Result, error) {
 	return function(ctx, entry)
+}
+
+func TestDecideStateSendsConstrainedTextRequest(t *testing.T) {
+	var payload struct {
+		Messages       []Message      `json:"messages"`
+		ChatArgs       map[string]any `json:"chat_template_kwargs"`
+		Temperature    float64        `json:"temperature"`
+		MaxTokens      int            `json:"max_tokens"`
+		ResponseFormat struct {
+			Type   string `json:"type"`
+			Schema struct {
+				Type       string `json:"type"`
+				Properties struct {
+					State struct {
+						Enum []string `json:"enum"`
+						Type string   `json:"type"`
+					} `json:"state"`
+				} `json:"properties"`
+				Required             []string `json:"required"`
+				AdditionalProperties *bool    `json:"additionalProperties"`
+			} `json:"schema"`
+		} `json:"response_format"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected request path %q", request.URL.Path)
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"{\"state\":\"Other\"}"}}]}`))
+	}))
+	defer server.Close()
+
+	summarizer, err := NewLLMSummarizer(SummarizerOptions{
+		BaseURL: server.URL, Model: "nemotron-3-nano-4b", Temperature: 0.8,
+		MaxTokens: 999, Timeout: time.Second, HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcement := Announcement{
+		Title:         "My Team Is Growing",
+		SourceSummary: strings.Repeat("A team access guide. ", 200),
+		SourceText:    "This full article must not be added to the review request.",
+	}
+	state, err := summarizer.DecideState(context.Background(), announcement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != classify.StateOther {
+		t.Fatalf("state = %q", state)
+	}
+	if len(payload.Messages) != 2 ||
+		payload.Messages[0].Content != StateReviewPrompt {
+		t.Fatalf("messages = %+v", payload.Messages)
+	}
+	for _, definition := range classify.StateDefinitions() {
+		line := "- " + definition.Name + ": " + definition.Description
+		if !strings.Contains(StateReviewPrompt, line) {
+			t.Fatalf("state review prompt is missing %q", line)
+		}
+	}
+	sourceParts := strings.SplitN(payload.Messages[1].Content, "<source>", 2)
+	if len(sourceParts) != 2 {
+		t.Fatalf("state review user message = %q", payload.Messages[1].Content)
+	}
+	source := strings.TrimSuffix(sourceParts[1], "</source>")
+	if source != stateReviewInput(announcement) {
+		t.Fatalf("state review input = %q", source)
+	}
+	if strings.Contains(payload.Messages[1].Content, announcement.SourceText) {
+		t.Fatal("state review request contains full article text")
+	}
+	if payload.Temperature != 0 || payload.MaxTokens != stateReviewMaxTokens {
+		t.Fatalf("review generation options = %+v", payload)
+	}
+	if enabled, ok := payload.ChatArgs["enable_thinking"].(bool); !ok || enabled {
+		t.Fatalf("unexpected chat template arguments: %#v", payload.ChatArgs)
+	}
+	if payload.ResponseFormat.Type != "json_schema" ||
+		payload.ResponseFormat.Schema.Type != "object" ||
+		payload.ResponseFormat.Schema.Properties.State.Type != "string" ||
+		payload.ResponseFormat.Schema.AdditionalProperties == nil ||
+		*payload.ResponseFormat.Schema.AdditionalProperties ||
+		fmt.Sprint(payload.ResponseFormat.Schema.Required) != "[state]" {
+		t.Fatalf("response format = %+v", payload.ResponseFormat)
+	}
+	expectedStates := make([]string, 0, len(classify.StateDefinitions()))
+	for _, definition := range classify.StateDefinitions() {
+		expectedStates = append(expectedStates, definition.Name)
+	}
+	if fmt.Sprint(payload.ResponseFormat.Schema.Properties.State.Enum) !=
+		fmt.Sprint(expectedStates) {
+		t.Fatalf(
+			"state enum = %v, want %v",
+			payload.ResponseFormat.Schema.Properties.State.Enum,
+			expectedStates,
+		)
+	}
+}
+
+func TestDecideStateRejectsInvalidReply(t *testing.T) {
+	for name, content := range map[string]string{
+		"malformed":      `not JSON`,
+		"missing state":  `{}`,
+		"unknown state":  `{"state":"Launched"}`,
+		"extra property": `{"state":"Other","reason":"no"}`,
+		"trailing value": `{"state":"Other"} {}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				_, _ = fmt.Fprintf(
+					writer,
+					`{"choices":[{"message":{"content":%q}}]}`,
+					content,
+				)
+			}))
+			defer server.Close()
+			summarizer, err := NewLLMSummarizer(SummarizerOptions{
+				BaseURL: server.URL, Model: "nemotron-3-nano-4b",
+				Timeout: time.Second, HTTPClient: server.Client(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = summarizer.DecideState(context.Background(), Announcement{
+				Title: "An update", SourceSummary: "A short summary.",
+			})
+			if err == nil {
+				t.Fatal("invalid state response was accepted")
+			}
+		})
+	}
+}
+
+func TestReviewStatesOnlyReviewsLowConfidenceDecisions(t *testing.T) {
+	announcements := []Announcement{
+		{Title: "Low", State: classify.StateGenerallyAvailable, StateConfidence: 0.49, URL: "https://example.com/low"},
+		{Title: "Boundary", State: classify.StatePreview, StateConfidence: 0.50, URL: "https://example.com/boundary"},
+		{Title: "High", State: classify.StateTutorial, StateConfidence: 0.90, URL: "https://example.com/high"},
+	}
+	calls := 0
+	var progress strings.Builder
+	err := ReviewStates(
+		context.Background(),
+		announcements,
+		0.50,
+		func(_ context.Context, announcement Announcement) (string, error) {
+			calls++
+			if announcement.URL != "https://example.com/low" {
+				t.Fatalf("unexpected reviewed announcement %q", announcement.URL)
+			}
+			return classify.StateOther, nil
+		},
+		&progress,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 ||
+		announcements[0].State != classify.StateOther ||
+		announcements[1].State != classify.StatePreview ||
+		announcements[2].State != classify.StateTutorial {
+		t.Fatalf("calls = %d, announcements = %+v", calls, announcements)
+	}
+	if !strings.Contains(
+		progress.String(),
+		"state review 1/1: Low: Laya Generally Available (0.49) -> Other",
+	) {
+		t.Fatalf("progress = %q", progress.String())
+	}
+
+	calls = 0
+	if err := ReviewStates(
+		context.Background(),
+		announcements,
+		0,
+		func(context.Context, Announcement) (string, error) {
+			calls++
+			return "", errors.New("must not be called")
+		},
+		io.Discard,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("disabled review made %d calls", calls)
+	}
+}
+
+func TestReviewStatesRejectsInvalidState(t *testing.T) {
+	announcements := []Announcement{{
+		Title: "Low", State: classify.StateGenerallyAvailable,
+		StateConfidence: 0.30, URL: "https://example.com/low",
+	}}
+	err := ReviewStates(
+		context.Background(),
+		announcements,
+		0.50,
+		func(context.Context, Announcement) (string, error) {
+			return "Launched", nil
+		},
+		io.Discard,
+	)
+	if err == nil || !strings.Contains(err.Error(), "invalid state") {
+		t.Fatalf("error = %v", err)
+	}
 }
 
 func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {

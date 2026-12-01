@@ -233,13 +233,19 @@ empty-week report and synchronizes any stale update files.
 Each selected announcement is summarized independently by the published
 Nemotron model using only its announcement content. Before summarization, the
 Go `generate-weekly-rss` command runs the repository's Laya CLI over every
-selected announcement to determine state and area. It ignores any legacy
-classification fields in the RSS archive. The classified state selects the
-preview, retirement, or default summary prompt. State names, front-matter slugs,
-display headings, prompt routing, and section order come from the ordered
-registry in
+selected announcement to determine state and area. The state call retains
+Laya's winning probability and the area call returns its raw label. The
+generator then asks Nemotron to review any state below 0.50 confidence,
+using a schema-constrained JSON chat-completions request over up to 300 title
+characters and 1,200 summary characters. `--state-review-threshold` changes that
+cutoff; 0 disables the second opinion. An invalid Nemotron reply fails the
+feed job. The reviewed state selects the preview, retirement, or default
+summary prompt. State names, front-matter slugs, display headings, prompt
+routing, state descriptions, and section order come from the ordered registry
+in
 [`internal/classify/taxonomy.go`](internal/classify/taxonomy.go).
-Per-announcement content is not truncated.
+Summary requests still receive the per-announcement content without
+truncation; only the state-review input is bounded.
 
 The normalized source URL is the update identity. Repeated URLs are
 deduplicated before model calls, and each unique update is stored as
@@ -277,12 +283,14 @@ reviewer-owned generated update content, never back to the rsscollector source
 archive. The ordered area definitions and their classifier descriptions are in
 [`internal/classify/taxonomy.go`](internal/classify/taxonomy.go).
 
-Each non-empty feed job stores its state and area classifications in a
-temporary cache. It starts pulling the published Nemotron image before setting
-up Laya, so the download overlaps model preparation and classification. Laya
-is stopped before Nemotron starts, keeping both large models from being
-resident at the same time. The Laya model comes from the same pinned artifact
-configuration and is checksum-checked before use. The matrix uses
+Each non-empty feed job stores its state, confidence, and area classifications
+in a temporary schema-version-2 cache. It starts pulling the published
+Nemotron image before setting up Laya, so the download overlaps model
+preparation and classification. Laya is stopped before Nemotron starts,
+keeping both large models from being resident at the same time. Nemotron then
+reviews low-confidence states before any summary is generated. The Laya model
+comes from the same pinned artifact configuration and is checksum-checked
+before use. The matrix uses
 `fail-fast: false`, so one feed failure does not cancel the others; the
 workflow still fails if any feed job fails. Each job publishes only its own
 branch, so feed jobs cannot race while pushing.
@@ -317,6 +325,7 @@ go run ./cmd/generate-weekly-rss \
 go run ./cmd/generate-weekly-rss \
   --week 2026-W47 \
   --classification-input ./tmp/classifications.json \
+  --state-review-threshold 0.50 \
   --content-directory ./content \
   --branch rss/microsoft-azure-updates \
   --output ./weekly/2026-W47.md

@@ -122,9 +122,13 @@ physical batch (`-ub`) must also fit the complete request.
 
 `generate-weekly-rss --laya /path/to/laya` uses this executable to assign a
 state and area from the ordered registry in
-[`internal/classify/taxonomy.go`](../internal/classify/taxonomy.go). Each
-parallel weekly feed job starts one warm daemon and reuses it for that feed's
-selected entries, so the Q8 model is loaded only once per job.
+[`internal/classify/taxonomy.go`](../internal/classify/taxonomy.go). The state
+question uses the default JSON output and records the winning probability; the
+area question uses `--raw`. Each parallel weekly feed job starts one warm
+daemon and reuses it for that feed's selected entries, so the Q8 model is
+loaded only once per job. The generator later asks Nemotron for a
+schema-constrained text completion when the saved state probability is below
+its review threshold.
 
 ## Tests
 
