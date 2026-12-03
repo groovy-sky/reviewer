@@ -59,8 +59,9 @@ metadata back into rsscollector branches.
   update content, taxonomy JSON, and public output are ignored.
 - `testdata/site/`: strict source fixtures used by `site-test` to validate all
   state groups and the Hugo templates without RSS network access.
-- `.github/workflows/weekly-rss-summaries.yml`: model-free planning plus
-  parallel per-feed classification, summarization, and publication.
+- `.github/workflows/weekly-rss-summaries.yml`: three Monday feed batches with
+  model-free planning plus parallel per-feed classification, summarization,
+  and publication.
 - `.github/workflows/laya-image.yml`: reviewer-owned Laya image publication as
   `ghcr.io/<owner>/reviewer-laya`.
 - `.github/workflows/publish-models.yml`: Nemotron/LFM2.5 model images.
@@ -71,9 +72,11 @@ metadata back into rsscollector branches.
 ## Weekly RSS ownership and data flow
 
 1. In the planner job, clone `groovy-sky/rsscollector`, fetch all `rss/*`
-   branches, pin their commit SHAs, and use `generate-weekly-rss --count` to
-   count selected revisions for the requested ISO week. Emit a dynamic matrix
-   containing every branch, SHA, and count.
+   branches, and deterministically assign them to three batches by sorted branch
+   order. Scheduled runs select their batch; manual runs select every branch.
+   Pin the selected commit SHAs and use `generate-weekly-rss --count` to count
+   revisions for the requested ISO week. Emit a dynamic matrix containing the
+   selected branches, SHAs, and counts.
 2. Start one matrix job per feed with `fail-fast: false`. Fetch and check out
    that feed at the planner's pinned source SHA.
 3. Read the compact revision plus matching enrichment; ignore legacy `state`,

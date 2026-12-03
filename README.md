@@ -213,22 +213,25 @@ checksum-verified Hugo binary.
 
 ## Weekly RSS summaries
 
-The `Weekly RSS summaries` workflow runs at 06:17 UTC every Monday, after the
-Sunday `rsscollector` archive run. A scheduled invocation selects the preceding
-completed ISO week, even if GitHub delays the job. A manual invocation without
-explicit inputs selects the current UTC ISO week. The workflow checks each
-`rss*` archive branch in
+The `Weekly RSS summaries` workflow runs at 00:00, 02:00, and 04:00 UTC every
+Monday, after the Sunday `rsscollector` archive run. Each scheduled invocation
+processes a disjoint third of the `rss*` archive branches, determined by their
+sorted branch order. A manual invocation processes all branches. A scheduled
+invocation selects the preceding completed ISO week, even if GitHub delays the
+job. A manual invocation without explicit inputs selects the current UTC ISO
+week. The workflow checks selected `rss*` archive branches in
 `groovy-sky/rsscollector`, and selects only entries whose current revision has
 a numeric `published_at` epoch timestamp in that week. Matching provider
 enrichments take precedence over source-truncated feed text.
 
 Before loading a model, a lightweight planning job builds the generator, checks
-out every source branch, and runs `generate-weekly-rss --count` for the selected
-week. The planner emits a dynamic matrix containing the branch, pinned source
-commit SHA, and announcement count. Each row then runs on a separate GitHub
-Actions runner, so feeds query the model concurrently. A feed with no updates
-skips GHCR login, model downloads, Laya, and Nemotron; it only creates the
-empty-week report and synchronizes any stale update files.
+out the source branches selected for that invocation, and runs
+`generate-weekly-rss --count` for the selected week. The planner emits a dynamic
+matrix containing the branch, pinned source commit SHA, and announcement
+count. Each row then runs on a separate GitHub Actions runner, so feeds query
+the model concurrently. A feed with no updates skips GHCR login, model
+downloads, Laya, and Nemotron; it only creates the empty-week report and
+synchronizes any stale update files.
 
 Each selected announcement is summarized independently by the published
 Nemotron model using only its announcement content. Before summarization, the

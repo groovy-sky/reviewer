@@ -177,9 +177,11 @@ func ReviewStates(
 ### 5. Workflow
 
 [.github/workflows/weekly-rss-summaries.yml](.github/workflows/weekly-rss-summaries.yml)
-needs no edit. "Classify weekly feed" writes the cache with probabilities
-while Laya runs; "Generate and publish weekly updates" reviews and summarizes
-while Nemotron runs. The two models are still never loaded together.
+uses three Monday schedules whose planners each select a disjoint third of the
+sorted source branches. "Classify weekly feed" writes the cache with
+probabilities while Laya runs; "Generate and publish weekly updates" reviews
+and summarizes while Nemotron runs. The two models are still never loaded
+together.
 
 Extra Nemotron calls for W45 to W47 would have been 87 (16, 20, and 51 per
 week), next to 283 summaries. The 52 scored calls took a mean 8.0 seconds on
