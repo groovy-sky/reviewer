@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,66 +13,84 @@ import (
 	"github.com/groovy-sky/reviewer/internal/weeklyrss"
 )
 
-func TestRunOutputsMonthlyReportToStdoutAndFile(t *testing.T) {
-	contentDir := t.TempDir()
-	branch := "rss/microsoft-azure-updates"
-	sourceURL := "https://azure.microsoft.com/updates?id=555"
-	filename, err := weeklyrss.UpdateFilename(sourceURL)
-	if err != nil {
-		t.Fatalf("UpdateFilename: %v", err)
-	}
-	updatesDir := filepath.Join(contentDir, "updates")
-	if err := os.MkdirAll(updatesDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	doc := strings.Join([]string{
-		"---",
-		"title: Retirement notice for legacy API",
-		`date: "2026-11-12T09:00:00Z"`,
-		"status: retirement",
-		"tags:",
-		"  - Integration",
-		"  - " + branch,
-		"summary: Legacy API retires on 2027-06-30.",
-		"source_url: " + sourceURL,
-		"---",
-		"",
-	}, "\n")
-	if err := os.WriteFile(filepath.Join(updatesDir, filename), []byte(doc), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
+func TestRunCountAndClassificationCacheFlow(t *testing.T) {
+	sourceDir := t.TempDir()
+	feedDir := filepath.Join(sourceDir, "feeds", "microsoft-azure-updates")
+	writeFile(t, filepath.Join(feedDir, "feed.json"), `{"id":"microsoft-azure-updates"}`)
+
+	rev := strings.Repeat("a", 64)
+	entryDir := filepath.Join(feedDir, "weeks", "2026-W46", "entry-1")
+	writeFile(t, filepath.Join(entryDir, "index.json"), `{"entry_key":"entry-1","current_revision":"`+rev+`"}`)
+	writeFile(t, filepath.Join(entryDir, "revisions", rev+".json"), `{
+		"title": "Retirement: Legacy API",
+		"url": "https://azure.microsoft.com/updates?id=555",
+		"published_at": 1794474000,
+		"summary": "Legacy API retires on 2027-06-30."
+	}`)
 
 	var stdout, stderr bytes.Buffer
 	code := run([]string{
-		"--content-directory", contentDir,
-		"--branch", branch,
+		"--count",
+		"--source-directory", sourceDir,
 		"--month", "2026-11",
-		"--state", "retirement",
 	}, &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("run() exit = %d, stderr = %s", code, stderr.String())
+		t.Fatalf("run(--count) exit = %d, stderr = %s", code, stderr.String())
 	}
-	want := "Retirement:\n\n* [Retirement notice for legacy API](https://azure.microsoft.com/updates?id=555). Legacy API retires on 2027-06-30.\n"
-	if stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	if strings.TrimSpace(stdout.String()) != "1" {
+		t.Fatalf("--count stdout = %q, want 1", stdout.String())
 	}
+
+	cachePath := filepath.Join(t.TempDir(), "classifications.json")
+	if err := weeklyrss.SaveClassificationCache(
+		cachePath,
+		"microsoft-azure-updates",
+		"2026-11",
+		[]weeklyrss.Announcement{
+			{
+				EntryKey:        "entry-1",
+				Title:           "Retirement: Legacy API",
+				State:           "Retirement",
+				StateConfidence: 0.92,
+				Area:            "Integration",
+				URL:             "https://azure.microsoft.com/updates?id=555",
+				PublishedAt:     1794474000,
+				SourceText:      "Legacy API retires on 2027-06-30.",
+			},
+		},
+	); err != nil {
+		t.Fatalf("SaveClassificationCache: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": "Legacy API retires on 2027-06-30."}},
+			},
+		})
+	}))
+	defer server.Close()
 
 	outPath := filepath.Join(t.TempDir(), "reports", "2026-11.md")
 	stdout.Reset()
 	stderr.Reset()
 	code = run([]string{
-		"--content-directory", contentDir,
-		"--branch", branch,
 		"--month", "2026-11",
+		"--branch", "rss/microsoft-azure-updates",
+		"--state", "retirement",
+		"--classification-input", cachePath,
+		"--llm-url", server.URL,
 		"--output", outPath,
 	}, &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("run(--output) exit = %d, stderr = %s", code, stderr.String())
+		t.Fatalf("run(--classification-input) exit = %d, stderr = %s", code, stderr.String())
 	}
 	written, err := os.ReadFile(outPath)
 	if err != nil {
 		t.Fatalf("ReadFile(%s): %v", outPath, err)
 	}
+	want := "Retirement:\n\n* [Legacy API](https://azure.microsoft.com/updates?id=555). Legacy API retires on 2027-06-30.\n"
 	if string(written) != want {
 		t.Fatalf("written = %q, want %q", string(written), want)
 	}
@@ -83,11 +104,20 @@ func TestRunRejectsInvalidArgs(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{
-		"--content-directory", t.TempDir(),
-		"--branch", "rss/test",
+		"--source-directory", t.TempDir(),
 		"--month", "2026-11",
 		"--state", "bogus",
 	}, &stdout, &stderr); code != 2 {
 		t.Fatalf("invalid state exit = %d, want 2", code)
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", path, err)
 	}
 }

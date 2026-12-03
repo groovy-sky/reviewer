@@ -1,7 +1,9 @@
 package weeklyrss
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,6 +31,17 @@ func ParseMonth(value string) (int, time.Month, error) {
 	return year, time.Month(monthNumber), nil
 }
 
+func CollectAnnouncementsForMonth(sourceDirectory, month string) (string, []Announcement, error) {
+	targetYear, targetMonth, err := ParseMonth(month)
+	if err != nil {
+		return "", nil, err
+	}
+	return collectAnnouncements(sourceDirectory, func(published time.Time) bool {
+		publishedUTC := published.UTC()
+		return publishedUTC.Year() == targetYear && publishedUTC.Month() == targetMonth
+	})
+}
+
 func ResolveStateFilter(value string) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || strings.EqualFold(trimmed, "all") {
@@ -50,6 +63,95 @@ func ResolveStateFilter(value string) (string, error) {
 			strings.Join(slugs, ", "),
 		),
 	}
+}
+
+func FilterAnnouncementsByState(announcements []Announcement, stateFilter string) ([]Announcement, error) {
+	resolvedState, err := ResolveStateFilter(stateFilter)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]Announcement, 0, len(announcements))
+	for _, announcement := range announcements {
+		status, err := statusForState(announcement.State)
+		if err != nil {
+			return nil, fmt.Errorf("announcement %s: %w", announcement.URL, err)
+		}
+		if resolvedState != "" && status != resolvedState {
+			continue
+		}
+		filtered = append(filtered, announcement)
+	}
+	return filtered, nil
+}
+
+func RenderMonthlyReportFromAnnouncements(
+	feedID, month, branch, stateFilter string,
+	announcements []Announcement,
+	summarize func(Announcement) (string, error),
+	progress io.Writer,
+) (string, error) {
+	if _, _, err := ParseMonth(month); err != nil {
+		return "", err
+	}
+	resolvedState, err := ResolveStateFilter(stateFilter)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(branch) == "" {
+		branch = "rss/" + feedID
+	}
+	filtered, err := FilterAnnouncementsByState(announcements, resolvedState)
+	if err != nil {
+		return "", err
+	}
+	if len(filtered) == 0 {
+		return emptyMonthlyReport(branch, month, resolvedState), nil
+	}
+	if progress == nil {
+		progress = io.Discard
+	}
+	if summarize == nil {
+		return "", errors.New("announcement summarizer is required")
+	}
+	documents := make([]UpdateDocument, 0, len(filtered))
+	for index, announcement := range filtered {
+		if !validAnnouncementState(announcement.State) {
+			return "", fmt.Errorf("announcement %s has unsupported state %q", announcement.URL, announcement.State)
+		}
+		if !validAnnouncementArea(announcement.Area) {
+			return "", fmt.Errorf("announcement %s has unsupported area %q", announcement.URL, announcement.Area)
+		}
+		_, _ = fmt.Fprintf(
+			progress,
+			"summarizing %d/%d: %s\n",
+			index+1,
+			len(filtered),
+			announcement.Title,
+		)
+		summary, err := summarize(announcement)
+		if err != nil {
+			return "", err
+		}
+		summary = strings.Join(strings.Fields(summary), " ")
+		if summary == "" {
+			return "", fmt.Errorf("model returned an empty summary for %s", announcement.URL)
+		}
+		status, err := statusForState(announcement.State)
+		if err != nil {
+			return "", err
+		}
+		title := strings.Join(strings.Fields(cleanAnnouncementTitle(announcement.Title)), " ")
+		if title == "" {
+			return "", fmt.Errorf("announcement %s has no display title", announcement.URL)
+		}
+		documents = append(documents, UpdateDocument{
+			Title:     title,
+			Status:    status,
+			Summary:   summary,
+			SourceURL: announcement.URL,
+		})
+	}
+	return renderMonthlyStateGroups(documents)
 }
 
 func LoadUpdateDocumentsForMonth(contentDirectory, month, branch, stateFilter string) ([]UpdateDocument, error) {
@@ -93,12 +195,20 @@ func RenderMonthlyReport(contentDirectory, month, branch, stateFilter string) (s
 		return "", err
 	}
 	if len(updates) == 0 {
-		if resolvedState != "" {
-			definition, _ := classify.StateDefinitionForSlug(resolvedState)
-			return fmt.Sprintf("No %s updates found for %s in %s.\n", definition.Heading, branch, month), nil
-		}
-		return fmt.Sprintf("No updates found for %s in %s.\n", branch, month), nil
+		return emptyMonthlyReport(branch, month, resolvedState), nil
 	}
+	return renderMonthlyStateGroups(updates)
+}
+
+func emptyMonthlyReport(branch, month, resolvedState string) string {
+	if resolvedState != "" {
+		definition, _ := classify.StateDefinitionForSlug(resolvedState)
+		return fmt.Sprintf("No %s updates found for %s in %s.\n", definition.Heading, branch, month)
+	}
+	return fmt.Sprintf("No updates found for %s in %s.\n", branch, month)
+}
+
+func renderMonthlyStateGroups(updates []UpdateDocument) (string, error) {
 	stateDefinitions := classify.StateDefinitions()
 	grouped := make(map[string][]UpdateDocument, len(stateDefinitions))
 	for _, update := range updates {

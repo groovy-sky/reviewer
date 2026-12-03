@@ -340,20 +340,24 @@ go run ./cmd/test-model
 ## Monthly RSS review
 
 The `Monthly RSS review` workflow (`.github/workflows/monthly-rss-review.yml`)
-is a manual, model-free workflow that reads the already-summarized
-`content/updates/*.md` documents from a selected reviewer `rss/*` branch. It
-accepts:
+follows the same two-phase pipeline as `Weekly RSS summaries` (model-free
+planning with `--count`, Laya classification into a cache, then Nemotron state
+review and summarization), reading directly from a selected `rss/*` archive
+branch in `groovy-sky/rsscollector` (or a specified source repository URL or
+`owner/repo`). It accepts:
 
 - `branch`: a `choice` dropdown populated with the source repository's `rss/*`
   branches;
+- `source_repository`: optional `owner/repo` or `https://github.com/owner/repo`
+  URL (defaults to `groovy-sky/rsscollector`);
 - `month` (1-12) and `year` (YYYY): optional calendar month selection
   (defaulting to the previous completed UTC month when both are omitted);
 - `state`: optional state filter (`all`, `ga`, `preview`, `retirement`,
   `tutorial`, or `other`).
 
-The output contains only the state heading(s) and the bulleted list of
-summarized announcements with source URLs, printed to the job log, written to
-the workflow step summary, and uploaded as a Markdown artifact.
+The output contains only the state heading(s) in registry order and the
+bulleted list of summarized announcements with source URLs, printed to the job
+log, written to the workflow step summary, and uploaded as a Markdown artifact.
 
 Because GitHub Actions requires static `choice` options in workflow YAML, the
 companion `Sync monthly review branches` workflow
@@ -368,10 +372,22 @@ To generate a monthly review locally:
 
 ```bash
 go run ./cmd/generate-monthly-rss \
-  --content-directory /path/to/checked-out/reviewer-rss-branch/content \
-  --branch rss/microsoft-azure-updates \
+  --count \
+  --source-directory /path/to/checked-out/rsscollector-rss-branch \
+  --month 2026-11
+
+go run ./cmd/generate-monthly-rss \
+  --source-directory /path/to/checked-out/rsscollector-rss-branch \
   --month 2026-11 \
-  --state all
+  --laya ./laya-cli/laya \
+  --classification-output ./tmp/monthly-classifications.json
+
+go run ./cmd/generate-monthly-rss \
+  --month 2026-11 \
+  --branch rss/microsoft-azure-updates \
+  --state all \
+  --classification-input ./tmp/monthly-classifications.json \
+  --output ./monthly-2026-11.md
 ```
 
 ## Updates website

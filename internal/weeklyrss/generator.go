@@ -219,6 +219,13 @@ func CollectAnnouncements(sourceDirectory, week string) (string, []Announcement,
 	if err != nil {
 		return "", nil, err
 	}
+	return collectAnnouncements(sourceDirectory, func(published time.Time) bool {
+		isoYear, isoWeek := published.ISOWeek()
+		return isoYear == targetYear && isoWeek == targetWeek
+	})
+}
+
+func collectAnnouncements(sourceDirectory string, match func(time.Time) bool) (string, []Announcement, error) {
 	feedID, feedDirectory, err := findFeedDirectory(sourceDirectory)
 	if err != nil {
 		return "", nil, err
@@ -287,8 +294,7 @@ func CollectAnnouncements(sourceDirectory, week string) (string, []Announcement,
 		if published.Year() < 1 || published.Year() > 9999 {
 			return &InputError{Message: fmt.Sprintf("%s contains an invalid published_at value", revisionPath)}
 		}
-		isoYear, isoWeek := published.ISOWeek()
-		if isoYear != targetYear || isoWeek != targetWeek {
+		if !match(published) {
 			return nil
 		}
 

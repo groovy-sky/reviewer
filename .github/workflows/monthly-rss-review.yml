@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Feed branch to review (synced from groovy-sky/rsscollector)
+        description: Feed branch in the source archive repository (synced from groovy-sky/rsscollector)
         required: true
         type: choice
         options:
@@ -30,6 +30,11 @@ on:
           - rss/palo-alto-networks-blog
           - rss/palo-alto-unit-42
           # END RSS BRANCH OPTIONS
+      source_repository:
+        description: Source archive repository (owner/repo or https://github.com/owner/repo)
+        required: false
+        default: groovy-sky/rsscollector
+        type: string
       month:
         description: Month number (1-12; defaults to previous UTC month when year is also empty)
         required: false
@@ -51,14 +56,27 @@ on:
           - tutorial
           - other
 
+concurrency:
+  group: monthly-rss-review-${{ inputs.branch }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
+env:
+  LAYA_IMAGE: ghcr.io/${{ github.repository_owner }}/reviewer-laya:latest
+
 jobs:
-  review:
-    name: Review ${{ inputs.branch }}
+  plan:
+    name: Plan monthly feed review
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      month: ${{ steps.plan.outputs.month }}
+      branch: ${{ steps.plan.outputs.branch }}
+      source_url: ${{ steps.plan.outputs.source_url }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
       - name: Check out reviewer
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -71,19 +89,31 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Resolve period and generate monthly review
-        id: review
+      - name: Select month and count updates
+        id: plan
         shell: bash
         env:
           BRANCH: ${{ inputs.branch }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || 'groovy-sky/rsscollector' }}
           MONTH: ${{ inputs.month }}
           YEAR: ${{ inputs.year }}
-          STATE: ${{ inputs.state }}
+          RSS_SOURCE: ${{ runner.temp }}/rsscollector
         run: |
           set -euo pipefail
 
           if [[ ! "$BRANCH" =~ ^rss/[A-Za-z0-9._/-]+$ ]]; then
             echo "Invalid branch name: $BRANCH" >&2
+            exit 1
+          fi
+
+          source_repo="${SOURCE_REPOSITORY%.git}"
+          source_repo="${source_repo%/}"
+          if [[ "$source_repo" =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$ ]]; then
+            source_url="https://github.com/${BASH_REMATCH[1]}.git"
+          elif [[ "$source_repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            source_url="https://github.com/${source_repo}.git"
+          else
+            echo "source_repository must be owner/repo or https://github.com/owner/repo: $SOURCE_REPOSITORY" >&2
             exit 1
           fi
 
@@ -104,34 +134,298 @@ jobs:
             printf -v year_month '%s-%02d' "$selected_year" "$((10#$selected_month))"
           fi
 
-          if ! git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
-            echo "Branch $BRANCH does not exist in this repository yet. Run Weekly RSS summaries first." >&2
-            exit 1
-          fi
+          git clone --quiet --filter=blob:none --no-checkout \
+            "$source_url" "$RSS_SOURCE"
+          git -C "$RSS_SOURCE" fetch --quiet --depth=1 origin \
+            "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+          source_sha="$(git -C "$RSS_SOURCE" rev-parse "refs/remotes/origin/$BRANCH")"
 
           safe_branch="${BRANCH//\//-}"
-          worktree="$RUNNER_TEMP/review-$safe_branch"
+          source_worktree="$RUNNER_TEMP/source-$safe_branch"
           cleanup() {
-            git worktree remove --force "$worktree" >/dev/null 2>&1 || true
+            git -C "$RSS_SOURCE" worktree remove --force "$source_worktree" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
 
-          git fetch --quiet --depth=1 origin "$BRANCH:refs/remotes/origin/$BRANCH"
-          git worktree add --quiet --detach "$worktree" "refs/remotes/origin/$BRANCH"
+          git -C "$RSS_SOURCE" worktree add --quiet --detach \
+            "$source_worktree" "$source_sha"
 
           generator="$RUNNER_TEMP/generate-monthly-rss"
           go build -trimpath -o "$generator" ./cmd/generate-monthly-rss
+          count="$("$generator" \
+            --count \
+            --source-directory "$source_worktree" \
+            --month "$year_month")"
+          if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+            echo "Invalid update count for $BRANCH: $count" >&2
+            exit 1
+          fi
 
-          report_file="$RUNNER_TEMP/monthly-review-${safe_branch}-${year_month}.md"
-          "$generator" \
-            --content-directory "$worktree/content" \
+          echo "Planned $BRANCH ($source_url @ $source_sha) for $year_month: $count update(s)."
+          echo "month=$year_month" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "source_url=$source_url" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+  review:
+    name: Review ${{ needs.plan.outputs.branch }} (${{ needs.plan.outputs.month }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BRANCH: ${{ needs.plan.outputs.branch }}
+      SOURCE_URL: ${{ needs.plan.outputs.source_url }}
+      SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+      ITEM_COUNT: ${{ needs.plan.outputs.count }}
+      MONTH: ${{ needs.plan.outputs.month }}
+      STATE: ${{ inputs.state }}
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Log in to GHCR
+        if: needs.plan.outputs.count != '0'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start summary model pull
+        if: needs.plan.outputs.count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source ./scripts/model-config.sh
+          load_reviewer_model_config nemotron
+          image="ghcr.io/${{ github.repository_owner }}/reviewer:${MODEL_CONFIG_TAG}"
+          pull_dir="$RUNNER_TEMP/monthly-rss-summary-pull"
+          mkdir -p "$pull_dir"
+          rm -f "$pull_dir/status" "$pull_dir/status.tmp" "$pull_dir/output.log"
+
+          nohup setsid bash -c '
+            status=0
+            docker pull "$1" || status=$?
+            printf "%s\n" "$status" > "$2.tmp"
+            mv "$2.tmp" "$2"
+            exit "$status"
+          ' bash "$image" "$pull_dir/status" \
+            </dev/null >"$pull_dir/output.log" 2>&1 &
+          echo "SUMMARY_MODEL_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "SUMMARY_MODEL_FILENAME=$MODEL_CONFIG_FILENAME" >> "$GITHUB_ENV"
+          echo "SUMMARY_MODEL_NAME=$MODEL_CONFIG_NAME" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Load Laya model configuration
+        if: needs.plan.outputs.count != '0'
+        shell: bash
+        run: ./scripts/model-config.sh laya >> "$GITHUB_ENV"
+
+      - name: Restore Laya model
+        if: needs.plan.outputs.count != '0'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/laya-model
+          key: laya-model-${{ hashFiles('scripts/model-config.sh') }}
+
+      - name: Download and verify Laya model
+        if: needs.plan.outputs.count != '0'
+        env:
+          REVIEWER_MODEL: laya
+          REVIEWER_MODEL_DIR: ${{ runner.temp }}/laya-model
+        run: ./scripts/download-model.sh
+
+      - name: Pull Laya image
+        if: needs.plan.outputs.count != '0'
+        run: docker pull "$LAYA_IMAGE"
+
+      - name: Extract Laya CLI
+        if: needs.plan.outputs.count != '0'
+        run: |
+          mkdir -p "$RUNNER_TEMP/laya-bin"
+          container=$(docker create --name reviewer-laya-export "$LAYA_IMAGE")
+          trap 'docker rm --force reviewer-laya-export >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:/usr/local/bin/laya" "$RUNNER_TEMP/laya-bin/laya"
+
+      - name: Build monthly generator
+        run: go build -trimpath -o "$RUNNER_TEMP/generate-monthly-rss" ./cmd/generate-monthly-rss
+
+      - name: Fetch source branch
+        shell: bash
+        env:
+          RSS_SOURCE: ${{ runner.temp }}/rsscollector
+        run: |
+          set -euo pipefail
+
+          git clone --quiet --filter=blob:none --no-checkout \
+            "$SOURCE_URL" "$RSS_SOURCE"
+          git -C "$RSS_SOURCE" fetch --quiet --depth=1 origin \
+            "$SOURCE_SHA"
+          safe_branch="${BRANCH//\//-}"
+          source_worktree="$RUNNER_TEMP/source-$safe_branch"
+          git -C "$RSS_SOURCE" worktree add --quiet --detach \
+            "$source_worktree" "$SOURCE_SHA"
+          echo "SAFE_BRANCH=$safe_branch" >> "$GITHUB_ENV"
+          echo "RSS_SOURCE=$RSS_SOURCE" >> "$GITHUB_ENV"
+          echo "SOURCE_WORKTREE=$source_worktree" >> "$GITHUB_ENV"
+          echo "CLASSIFICATIONS=$RUNNER_TEMP/classifications.json" >> "$GITHUB_ENV"
+
+      - name: Classify monthly feed
+        shell: bash
+        env:
+          LAYA_ADDR: 127.0.0.1:18080
+        run: |
+          set -euo pipefail
+
+          cleanup() {
+            docker rm --force reviewer-monthly-rss-laya >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if (( ITEM_COUNT > 0 )); then
+            docker run --detach \
+              --name reviewer-monthly-rss-laya \
+              --network host \
+              -e LLAMA_ARG_THREADS=2 \
+              -v "$RUNNER_TEMP/laya-model/laya.gguf:/models/laya.gguf:ro" \
+              --entrypoint /usr/local/bin/llama-server \
+              "$LAYA_IMAGE" \
+              -m /models/laya.gguf \
+              --host 127.0.0.1 \
+              --port 18080 \
+              -c 2048 -b 2048 -ub 2048 --parallel 1
+            ready=false
+            for attempt in $(seq 1 120); do
+              if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
+                ready=true
+                break
+              fi
+              if [[ "$(docker inspect --format '{{.State.Running}}' \
+                reviewer-monthly-rss-laya 2>/dev/null)" != "true" ]]; then
+                docker logs reviewer-monthly-rss-laya
+                exit 1
+              fi
+              sleep 1
+            done
+            if [[ "$ready" != "true" ]]; then
+              docker logs reviewer-monthly-rss-laya
+              echo "Laya did not become ready" >&2
+              exit 1
+            fi
+          fi
+
+          arguments=(
+            --source-directory "$SOURCE_WORKTREE"
+            --month "$MONTH"
+            --classification-output "$CLASSIFICATIONS"
+          )
+          if (( ITEM_COUNT > 0 )); then
+            arguments+=(--laya "$RUNNER_TEMP/laya-bin/laya")
+          fi
+          "$RUNNER_TEMP/generate-monthly-rss" "${arguments[@]}"
+
+          classified_count="$(
+            jq -r '.announcements | length' "$CLASSIFICATIONS"
+          )"
+          if (( classified_count != ITEM_COUNT )); then
+            echo \
+              "Planned $ITEM_COUNT updates for $BRANCH but classified $classified_count." \
+              >&2
+            exit 1
+          fi
+
+          cleanup
+          git -C "$RSS_SOURCE" worktree remove --force "$SOURCE_WORKTREE"
+          trap - EXIT
+
+      - name: Start summary model
+        if: needs.plan.outputs.count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          pull_dir="$RUNNER_TEMP/monthly-rss-summary-pull"
+          ready=false
+          for attempt in $(seq 1 1800); do
+            if [[ -s "$pull_dir/status" ]]; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            cat "$pull_dir/output.log" >&2 || true
+            echo "Summary model pull did not complete within 30 minutes." >&2
+            exit 1
+          fi
+          read -r pull_status < "$pull_dir/status"
+          if [[ "$pull_status" != 0 ]]; then
+            cat "$pull_dir/output.log" >&2 || true
+            echo "Summary model pull failed with exit code $pull_status." >&2
+            exit 1
+          fi
+          if ! docker image inspect "$SUMMARY_MODEL_IMAGE" >/dev/null 2>&1; then
+            cat "$pull_dir/output.log" >&2 || true
+            echo "Summary model image is unavailable after pull." >&2
+            exit 1
+          fi
+
+          docker run --detach \
+            --name reviewer-monthly-rss-model \
+            --publish 127.0.0.1:8080:8080 \
+            "$SUMMARY_MODEL_IMAGE" \
+            --model "/models/${SUMMARY_MODEL_FILENAME}" \
+            --alias "$SUMMARY_MODEL_NAME" \
+            --host 0.0.0.0 \
+            --port 8080 \
+            --ctx-size 16384
+
+          ready=false
+          for attempt in $(seq 1 120); do
+            if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
+              ready=true
+              break
+            fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' \
+              reviewer-monthly-rss-model 2>/dev/null)" != "true" ]]; then
+              docker logs reviewer-monthly-rss-model
+              exit 1
+            fi
+            sleep 5
+          done
+          if [[ "$ready" != true ]]; then
+            docker logs reviewer-monthly-rss-model
+            exit 1
+          fi
+
+      - name: Generate monthly review
+        id: report
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          report_file="$RUNNER_TEMP/monthly-review-${SAFE_BRANCH}-${MONTH}.md"
+          "$RUNNER_TEMP/generate-monthly-rss" \
+            --month "$MONTH" \
             --branch "$BRANCH" \
-            --month "$year_month" \
             --state "$STATE" \
+            --classification-input "$CLASSIFICATIONS" \
             --output "$report_file"
 
           echo "report_file=$report_file" >> "$GITHUB_OUTPUT"
-          echo "artifact_name=monthly-review-${safe_branch}-${year_month}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=monthly-review-${SAFE_BRANCH}-${MONTH}" >> "$GITHUB_OUTPUT"
 
           cat "$report_file"
           cat "$report_file" >> "$GITHUB_STEP_SUMMARY"
@@ -139,6 +433,16 @@ jobs:
       - name: Upload monthly review artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ steps.review.outputs.artifact_name }}
-          path: ${{ steps.review.outputs.report_file }}
+          name: ${{ steps.report.outputs.artifact_name }}
+          path: ${{ steps.report.outputs.report_file }}
           retention-days: 30
+
+      - name: Stop model daemons
+        if: always()
+        shell: bash
+        run: |
+          docker rm --force reviewer-monthly-rss-laya >/dev/null 2>&1 || true
+          if docker container inspect \
+            reviewer-monthly-rss-model >/dev/null 2>&1; then
+            docker rm --force reviewer-monthly-rss-model
+          fi

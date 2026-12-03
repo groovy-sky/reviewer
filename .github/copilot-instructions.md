@@ -23,10 +23,11 @@ metadata back into rsscollector branches.
 - `cmd/generate-weekly-rss/`: weekly RSS collector and renderer. It supports
   a count/planning mode plus a two-phase classification-output/cache,
   Laya-confidence review, and summary/render flow.
-- `cmd/generate-monthly-rss/`: model-free monthly review renderer that reads
-  already-generated `content/updates/` documents from a reviewer `rss/*`
-  branch, filters by calendar month and optional state, and outputs state
-  headings with summarized announcement lists and URLs.
+- `cmd/generate-monthly-rss/`: monthly RSS collector and renderer following the
+  same `--count`, Laya classification-cache, Nemotron state-review, and
+  summarization flow as `generate-weekly-rss`, reading from an `rsscollector`
+  `rss/*` branch for a calendar month and outputting state-sorted lists of
+  summarized announcements with URLs.
 - `cmd/build-site-content/`: site-content assembler for merging generated
   `content/updates/` files and writing the shared taxonomy data.
 - `cmd/test-model/`: published model smoke-test utility.
@@ -69,10 +70,11 @@ metadata back into rsscollector branches.
 - `.github/workflows/weekly-rss-summaries.yml`: three Monday feed batches with
   model-free planning plus parallel per-feed classification, summarization,
   and publication.
-- `.github/workflows/monthly-rss-review.yml`: manual model-free monthly review
-  workflow that filters a selected reviewer `rss/*` branch by month/year and
-  optional state, emitting only state headings and summarized announcement
-  lists with URLs.
+- `.github/workflows/monthly-rss-review.yml`: manual monthly review workflow
+  following the weekly two-phase planning, Laya classification, and Nemotron
+  state-review/summarization pipeline against a selected `rss/*` branch from
+  `groovy-sky/rsscollector` (or a specified source repository), emitting only
+  state headings and summarized announcement lists with URLs.
 - `.github/workflows/sync-monthly-review-branches.yml`: discovers `rss/*`
   branches from `groovy-sky/rsscollector` (or a specified source repository),
   prints them, and syncs the `branch` choice list in
