@@ -51,7 +51,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -243,7 +243,7 @@ jobs:
           echo "SUMMARY_MODEL_FILENAME=$MODEL_CONFIG_FILENAME" >> "$GITHUB_ENV"
           echo "SUMMARY_MODEL_NAME=$MODEL_CONFIG_NAME" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
