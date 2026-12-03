@@ -89,10 +89,12 @@ metadata back into rsscollector branches.
 
 1. In the planner job, clone `groovy-sky/rsscollector`, fetch all `rss/*`
    branches, and deterministically assign them to three batches by sorted branch
-   order. Scheduled runs select their batch; manual runs select every branch.
-   Pin the selected commit SHAs and use `generate-weekly-rss --count` to count
-   revisions for the requested ISO week. Emit a dynamic matrix containing the
-   selected branches, SHAs, and counts.
+   order. Each schedule selects a fixed batch. Manual dispatches rotate batches
+   using the workflow run number unless a specific batch is selected, so a
+   single dispatch never expands to every branch. Pin the selected commit SHAs
+   and use `generate-weekly-rss --count` to count revisions for the requested
+   ISO week. Emit a dynamic matrix containing the selected branches, SHAs, and
+   counts.
 2. Start one matrix job per feed with `fail-fast: false`. Fetch and check out
    that feed at the planner's pinned source SHA.
 3. Read the compact revision plus matching enrichment; ignore legacy `state`,

@@ -216,10 +216,11 @@ checksum-verified Hugo binary.
 The `Weekly RSS summaries` workflow runs at 00:00, 02:00, and 04:00 UTC every
 Monday, after the Sunday `rsscollector` archive run. Each scheduled invocation
 processes a disjoint third of the `rss*` archive branches, determined by their
-sorted branch order. A manual invocation processes all branches. A scheduled
-invocation selects the preceding completed ISO week, even if GitHub delays the
-job. A manual invocation without explicit inputs selects the current UTC ISO
-week. The workflow checks selected `rss*` archive branches in
+sorted branch order. Manual dispatches also process one third: consecutive runs
+rotate automatically, and the `batch` input can select a specific third for a
+retry. A scheduled invocation selects the preceding completed ISO week, even if
+GitHub delays the job. A manual invocation without explicit inputs selects the
+current UTC ISO week. The workflow checks selected `rss*` archive branches in
 `groovy-sky/rsscollector`, and selects only entries whose current revision has
 a numeric `published_at` epoch timestamp in that week. Matching provider
 enrichments take precedence over source-truncated feed text.

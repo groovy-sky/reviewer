@@ -15,6 +15,16 @@ on:
         description: ISO year for the selected week (defaults to the current UTC year)
         required: false
         type: string
+      batch:
+        description: Feed batch (automatic rotates consecutive dispatches)
+        required: false
+        default: automatic
+        type: choice
+        options:
+          - automatic
+          - "1"
+          - "2"
+          - "3"
 
 concurrency:
   group: weekly-rss-summaries
@@ -52,8 +62,10 @@ jobs:
         env:
           WEEK_NUMBER: ${{ inputs.week_number }}
           ISO_YEAR: ${{ inputs.iso_year }}
+          BATCH_INPUT: ${{ inputs.batch }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
+          RUN_NUMBER: ${{ github.run_number }}
           RSS_SOURCE: ${{ runner.temp }}/rsscollector
         run: |
           set -euo pipefail
@@ -121,7 +133,19 @@ jobs:
             esac
             echo "Scheduled feed batch $((batch + 1))/3."
           else
-            echo "Manual run; planning every feed branch."
+            case "$BATCH_INPUT" in
+              automatic|"")
+                batch=$(((10#$RUN_NUMBER - 1) % 3))
+                ;;
+              1) batch=0 ;;
+              2) batch=1 ;;
+              3) batch=2 ;;
+              *)
+                echo "Unsupported feed batch: $BATCH_INPUT" >&2
+                exit 1
+                ;;
+            esac
+            echo "Dispatched feed batch $((batch + 1))/3."
           fi
 
           generator="$RUNNER_TEMP/generate-weekly-rss"
@@ -130,7 +154,7 @@ jobs:
           trap 'rm -f "$matrix_file"' EXIT
 
           for index in "${!source_refs[@]}"; do
-            if [[ -n "$batch" ]] && (( index % 3 != batch )); then
+            if (( index % 3 != batch )); then
               continue
             fi
             source_ref="${source_refs[$index]}"
