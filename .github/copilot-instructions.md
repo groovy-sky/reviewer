@@ -23,6 +23,10 @@ metadata back into rsscollector branches.
 - `cmd/generate-weekly-rss/`: weekly RSS collector and renderer. It supports
   a count/planning mode plus a two-phase classification-output/cache,
   Laya-confidence review, and summary/render flow.
+- `cmd/generate-monthly-rss/`: model-free monthly review renderer that reads
+  already-generated `content/updates/` documents from a reviewer `rss/*`
+  branch, filters by calendar month and optional state, and outputs state
+  headings with summarized announcement lists and URLs.
 - `cmd/build-site-content/`: site-content assembler for merging generated
   `content/updates/` files and writing the shared taxonomy data.
 - `cmd/test-model/`: published model smoke-test utility.
@@ -52,6 +56,9 @@ metadata back into rsscollector branches.
 - `scripts/download-model.sh`: model download helper.
 - `scripts/assemble-site.sh`: fetches reviewer `rss/*` branches and assembles
   the generated Hugo content.
+- `scripts/sync-monthly-branches.sh`: lists `rss/*` branches from a source
+  repository and updates the `branch` choice options in
+  `.github/workflows/monthly-rss-review.yml`.
 - `scripts/install-hugo.sh`: pinned, checksum-verified Hugo installer.
 - `Dockerfile.model`: packaged review-model image.
 - `compose.yaml`: local review-model and optional Laya services.
@@ -62,6 +69,15 @@ metadata back into rsscollector branches.
 - `.github/workflows/weekly-rss-summaries.yml`: three Monday feed batches with
   model-free planning plus parallel per-feed classification, summarization,
   and publication.
+- `.github/workflows/monthly-rss-review.yml`: manual model-free monthly review
+  workflow that filters a selected reviewer `rss/*` branch by month/year and
+  optional state, emitting only state headings and summarized announcement
+  lists with URLs.
+- `.github/workflows/sync-monthly-review-branches.yml`: discovers `rss/*`
+  branches from `groovy-sky/rsscollector` (or a specified source repository),
+  prints them, and syncs the `branch` choice list in
+  `.github/workflows/monthly-rss-review.yml` (requires `WORKFLOW_SYNC_TOKEN`
+  with `workflows: write` to push workflow file changes).
 - `.github/workflows/laya-image.yml`: reviewer-owned Laya image publication as
   `ghcr.io/<owner>/reviewer-laya`.
 - `.github/workflows/publish-models.yml`: Nemotron/LFM2.5 model images.

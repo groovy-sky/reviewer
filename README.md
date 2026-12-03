@@ -336,6 +336,43 @@ go run ./cmd/generate-weekly-rss \
 go run ./cmd/test-model
 ```
 
+## Monthly RSS review
+
+The `Monthly RSS review` workflow (`.github/workflows/monthly-rss-review.yml`)
+is a manual, model-free workflow that reads the already-summarized
+`content/updates/*.md` documents from a selected reviewer `rss/*` branch. It
+accepts:
+
+- `branch`: a `choice` dropdown populated with the source repository's `rss/*`
+  branches;
+- `month` (1-12) and `year` (YYYY): optional calendar month selection
+  (defaulting to the previous completed UTC month when both are omitted);
+- `state`: optional state filter (`all`, `ga`, `preview`, `retirement`,
+  `tutorial`, or `other`).
+
+The output contains only the state heading(s) and the bulleted list of
+summarized announcements with source URLs, printed to the job log, written to
+the workflow step summary, and uploaded as a Markdown artifact.
+
+Because GitHub Actions requires static `choice` options in workflow YAML, the
+companion `Sync monthly review branches` workflow
+(`.github/workflows/sync-monthly-review-branches.yml`) queries
+`groovy-sky/rsscollector` (or a specified `owner/repo`) for its `rss/*`
+branches, displays them in the run log and summary, and updates the `branch`
+options in `.github/workflows/monthly-rss-review.yml`. Pushing edits to a
+workflow file requires a repository secret `WORKFLOW_SYNC_TOKEN` with
+`contents: write` and `workflows: write` permissions.
+
+To generate a monthly review locally:
+
+```bash
+go run ./cmd/generate-monthly-rss \
+  --content-directory /path/to/checked-out/reviewer-rss-branch/content \
+  --branch rss/microsoft-azure-updates \
+  --month 2026-11 \
+  --state all
+```
+
 ## Updates website
 
 The [Hugo site](site/) reads generated

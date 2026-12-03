@@ -1,0 +1,81 @@
+name: Sync monthly review branches
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Source repository to inspect for rss/* branches (owner/repo)
+        required: false
+        default: groovy-sky/rsscollector
+        type: string
+
+concurrency:
+  group: sync-monthly-review-branches
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync rss/* branch choices
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          token: ${{ secrets.WORKFLOW_SYNC_TOKEN || github.token }}
+
+      - name: Discover source branches and update workflow choices
+        shell: bash
+        env:
+          SOURCE_REPO: ${{ inputs.source_repository || 'groovy-sky/rsscollector' }}
+          HAS_WORKFLOW_TOKEN: ${{ secrets.WORKFLOW_SYNC_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$SOURCE_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "source_repository must use owner/repo format: $SOURCE_REPO" >&2
+            exit 1
+          fi
+
+          mapfile -t branches < <(
+            bash scripts/sync-monthly-branches.sh \
+              --workflow .github/workflows/monthly-rss-review.yml \
+              --source-repo "$SOURCE_REPO"
+          )
+
+          {
+            echo "## Discovered \`rss/*\` branches in \`$SOURCE_REPO\` (${#branches[@]})"
+            echo ""
+            for branch in "${branches[@]}"; do
+              echo "- \`$branch\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Discovered ${#branches[@]} rss/* branch(es) in $SOURCE_REPO:"
+          printf '  %s\n' "${branches[@]}"
+
+          if git diff --quiet -- .github/workflows/monthly-rss-review.yml; then
+            echo "Monthly review branch choices are already up to date."
+            exit 0
+          fi
+
+          if [[ "$HAS_WORKFLOW_TOKEN" != "true" ]]; then
+            echo "::warning::Branch choices changed, but secrets.WORKFLOW_SYNC_TOKEN is not configured. GitHub requires a token with workflows:write permission to push changes to .github/workflows/*.yml."
+            git --no-pager diff -- .github/workflows/monthly-rss-review.yml
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/monthly-rss-review.yml
+          git commit --quiet \
+            -m "Sync monthly review branch choices from $SOURCE_REPO" \
+            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          git push origin HEAD:main

@@ -1,0 +1,144 @@
+name: Monthly RSS review
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Feed branch to review (synced from groovy-sky/rsscollector)
+        required: true
+        type: choice
+        options:
+          # BEGIN RSS BRANCH OPTIONS
+          - rss/azure-ai-machine-learning
+          - rss/azure-containers
+          - rss/azure-cosmos-db
+          - rss/azure-databases
+          - rss/azure-devops
+          - rss/azure-networking
+          - rss/azure-sql
+          - rss/microsoft-azure-blog
+          - rss/microsoft-azure-infrastructure-blog
+          - rss/microsoft-azure-updates
+          - rss/microsoft-blogs
+          - rss/microsoft-devblogs
+          - rss/microsoft-fabric-updates
+          - rss/microsoft-foundry
+          - rss/microsoft-foundry-whats-new
+          - rss/microsoft-security
+          - rss/microsoft-tech-community
+          - rss/microsoft-threat-intelligence
+          - rss/palo-alto-networks-blog
+          - rss/palo-alto-unit-42
+          # END RSS BRANCH OPTIONS
+      month:
+        description: Month number (1-12; defaults to previous UTC month when year is also empty)
+        required: false
+        type: string
+      year:
+        description: Four-digit year (YYYY; defaults to current UTC year)
+        required: false
+        type: string
+      state:
+        description: Optional state filter (all includes every state)
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - ga
+          - preview
+          - retirement
+          - tutorial
+          - other
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Review ${{ inputs.branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve period and generate monthly review
+        id: review
+        shell: bash
+        env:
+          BRANCH: ${{ inputs.branch }}
+          MONTH: ${{ inputs.month }}
+          YEAR: ${{ inputs.year }}
+          STATE: ${{ inputs.state }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$BRANCH" =~ ^rss/[A-Za-z0-9._/-]+$ ]]; then
+            echo "Invalid branch name: $BRANCH" >&2
+            exit 1
+          fi
+
+          if [[ -z "$MONTH" && -z "$YEAR" ]]; then
+            year_month="$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y-%m)"
+          else
+            selected_year="${YEAR:-$(date -u +%Y)}"
+            selected_month="${MONTH:-$(date -u +%m)}"
+            if [[ ! "$selected_year" =~ ^[0-9]{4}$ ]]; then
+              echo "year must be a four-digit year" >&2
+              exit 1
+            fi
+            if [[ ! "$selected_month" =~ ^[0-9]{1,2}$ ]] ||
+              (( 10#$selected_month < 1 || 10#$selected_month > 12 )); then
+              echo "month must be a number from 1 to 12" >&2
+              exit 1
+            fi
+            printf -v year_month '%s-%02d' "$selected_year" "$((10#$selected_month))"
+          fi
+
+          if ! git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            echo "Branch $BRANCH does not exist in this repository yet. Run Weekly RSS summaries first." >&2
+            exit 1
+          fi
+
+          safe_branch="${BRANCH//\//-}"
+          worktree="$RUNNER_TEMP/review-$safe_branch"
+          cleanup() {
+            git worktree remove --force "$worktree" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          git fetch --quiet --depth=1 origin "$BRANCH:refs/remotes/origin/$BRANCH"
+          git worktree add --quiet --detach "$worktree" "refs/remotes/origin/$BRANCH"
+
+          generator="$RUNNER_TEMP/generate-monthly-rss"
+          go build -trimpath -o "$generator" ./cmd/generate-monthly-rss
+
+          report_file="$RUNNER_TEMP/monthly-review-${safe_branch}-${year_month}.md"
+          "$generator" \
+            --content-directory "$worktree/content" \
+            --branch "$BRANCH" \
+            --month "$year_month" \
+            --state "$STATE" \
+            --output "$report_file"
+
+          echo "report_file=$report_file" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=monthly-review-${safe_branch}-${year_month}" >> "$GITHUB_OUTPUT"
+
+          cat "$report_file"
+          cat "$report_file" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload monthly review artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.review.outputs.artifact_name }}
+          path: ${{ steps.review.outputs.report_file }}
+          retention-days: 30
